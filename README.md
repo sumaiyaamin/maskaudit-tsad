@@ -17,4 +17,4 @@ make data     # download SMD + PSM, then: python scripts/inspect_data.py
 `scripts/` download/inspect/smoke - `notebooks/` thin Colab wrappers - `tests/` - `lit/` review files - `paper/` Springer template.
 
 ## Status
-Done: CPU pipeline and tests. Next: real-data inspection, PCA/IForest/mask-only baselines on SMD, torch LSTM-AE/USAD, then SCCA-AD.
+Done: CPU pipeline, baselines (PCA, IForest, mask-only) and tests. Next: real-data run on Colab, torch LSTM-AE/USAD, SCCA-AD.
