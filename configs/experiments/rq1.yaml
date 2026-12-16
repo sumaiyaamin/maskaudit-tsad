@@ -1,0 +1,4 @@
+id: rq1
+question: H1 - does the scoring rule move the score more than the filled values (2x2x2 variance decomposition)?
+gaps: [mcar, block]
+factorial: true

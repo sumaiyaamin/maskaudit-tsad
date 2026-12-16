@@ -1,0 +1,4 @@
+id: rq2
+question: H2 - does a mask flag help when train/test gaps match and hurt when they shift?
+train_gaps: [mcar, block, mnar]
+test_gaps: [mcar, block, mnar]

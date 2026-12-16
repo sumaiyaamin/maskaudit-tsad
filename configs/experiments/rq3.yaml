@@ -1,0 +1,3 @@
+id: rq3
+question: H3 - do frozen clean-validation thresholds give more false alarms under test-time gaps?
+threshold: {quantile: 0.99, sensitivity: 0.995, modes: [frozen, recalibrated]}

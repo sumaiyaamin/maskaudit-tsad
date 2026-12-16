@@ -1,0 +1,8 @@
+name: smd
+machines: all            # 28 machines; tuning machine excluded from final results
+tuning_machine: machine-1-1
+window: 100
+train_stride: 10
+test_stride: 1
+val_fraction: 0.2        # last 20% of train, after a one-window gap
+val_gap: 100

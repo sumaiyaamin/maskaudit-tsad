@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maskaudit"
+version = "0.1.0"
+description = "MaskAudit-TSAD: factorial audit of imputation, mask input and scoring support in normal-only time-series anomaly detection"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pandas", "scipy", "scikit-learn", "pyyaml", "matplotlib"]
+
+[project.optional-dependencies]
+deep = ["torch", "tqdm"]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

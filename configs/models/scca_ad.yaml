@@ -1,0 +1,4 @@
+name: scca_ad           # secondary contribution; torch, next milestone
+extra_hide: 0.2
+gamma: 1.0
+coverage_bins: 5

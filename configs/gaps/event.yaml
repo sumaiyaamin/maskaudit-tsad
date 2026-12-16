@@ -1,0 +1,3 @@
+mechanism: event_linked # test only, never used for training
+rate_outside: 0.1
+rate_inside: 0.5

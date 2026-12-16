@@ -1,0 +1,3 @@
+mechanism: mnar         # missingness depends on the channel's own value
+rates: [0.1, 0.3, 0.5]
+beta: 2.0
