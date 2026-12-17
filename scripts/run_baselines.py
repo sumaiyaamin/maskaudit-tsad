@@ -12,13 +12,14 @@ ap.add_argument("--dataset", choices=["smd", "psm"], default="smd")
 ap.add_argument("--root", default="data/raw"); ap.add_argument("--machines", nargs="*", default=["machine-1-1"])
 ap.add_argument("--all", action="store_true", help="all 28 SMD machines (tuning machine is excluded from final tables later)")
 ap.add_argument("--seeds", type=int, default=1)
+ap.add_argument("--calibrate", choices=["train", "split"], default="train")
 a = ap.parse_args()
 rows = []
 if a.dataset == "smd":
     for m in (SMD if a.all else a.machines):
         tr, te, y = load_smd(a.root, m); print("running", m, tr.shape, te.shape, flush=True)
-        rows += run_machine(m, tr, te, y, seeds=tuple(range(a.seeds)))
+        rows += run_machine(m, tr, te, y, seeds=tuple(range(a.seeds)), calibrate=a.calibrate)
 else:
-    tr, te, y = load_psm(a.root); rows += run_machine("psm", tr, te, y, seeds=tuple(range(a.seeds)))
+    tr, te, y = load_psm(a.root); rows += run_machine("psm", tr, te, y, seeds=tuple(range(a.seeds)), calibrate=a.calibrate)
 out = Path("results") / f"baselines_{a.dataset}.csv"; out.parent.mkdir(exist_ok=True)
 pd.DataFrame(rows).to_csv(out, index=False); print("wrote", out, len(rows), "rows")

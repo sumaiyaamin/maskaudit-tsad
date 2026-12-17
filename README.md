@@ -7,7 +7,7 @@ Datasets: SMD (main), PSM (replication). See `data/DOWNLOAD.md`, `PROTOCOL.md`, 
 ## Quick start
 ```bash
 pip install -r requirements.txt && pip install -e .
-make test     # 22 unit tests: gap rates, MAR/MNAR behaviour, causal fill, 2x2x2 identity, leakage-safe split, metrics
+make test     # 26 unit tests: gap rates, MAR/MNAR behaviour, causal fill, 2x2x2 identity, leakage-safe split, metrics
 make smoke    # synthetic end-to-end pipeline check (not a result)
 make data     # download SMD + PSM, then: python scripts/inspect_data.py
 ```

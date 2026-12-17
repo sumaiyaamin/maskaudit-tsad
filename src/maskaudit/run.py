@@ -17,14 +17,19 @@ from .scoring import point_scores
 
 
 def pick_driver(Z_train):
-    c = np.abs(np.corrcoef(Z_train.T)); np.fill_diagonal(c, 0)
-    return int(np.nan_to_num(c).mean(axis=0).argmax())
+    """Channel most correlated with the others (training data only); constant channels are ignored."""
+    live = np.where(Z_train.std(axis=0) > 1e-8)[0]
+    c = np.abs(np.corrcoef(Z_train[:, live].T)); np.fill_diagonal(c, 0)
+    return int(live[c.mean(axis=0).argmax()])
 
 
 class GapFactory:
     """Builds masks for any mechanism; MAR/MNAR intercepts fitted on training data only, then frozen."""
 
-    def __init__(self, Z_train, beta=2.0, mean_len=10, rate_in=0.5, rate_out=0.1):
+    def __init__(self, Z_train, beta=2.0, mean_len=10, rate_in=0.5, rate_out=0.1, calibrate="train"):
+        # calibrate="train": intercepts solved on training data and frozen (protocol default; realised test rate
+        # can drift when test values drift). calibrate="split": solved on the series being masked (label-free).
+        self.calibrate = calibrate
         self.Z, self.beta, self.mean_len, self.rin, self.rout = Z_train, beta, mean_len, rate_in, rate_out
         self.driver = pick_driver(Z_train); self._p = {}
 
@@ -34,9 +39,13 @@ class GapFactory:
         if mech == "mcar": return g.mcar(T, D, rate, rng)
         if mech == "block": return g.block(T, D, rate, rng, self.mean_len)
         if mech == "mar":
+            if self.calibrate == "split":
+                return g.apply_mar(Z, g.fit_mar(Z, rate, self.beta, self.driver), rng)
             k = ("mar", rate); self._p.setdefault(k, g.fit_mar(self.Z, rate, self.beta, self.driver))
             return g.apply_mar(Z, self._p[k], rng)
         if mech == "mnar":
+            if self.calibrate == "split":
+                return g.apply_mnar(Z, g.fit_mnar(Z, rate, self.beta), rng)
             k = ("mnar", rate); self._p.setdefault(k, g.fit_mnar(self.Z, rate, self.beta))
             return g.apply_mnar(Z, self._p[k], rng)
         if mech == "event":
@@ -45,23 +54,31 @@ class GapFactory:
 
 
 def run_machine(name, Xtr, Xte, y, mechs=("mcar", "block", "mar", "mnar"), rates=(0.1, 0.3, 0.5),
-                seeds=(0,), q=0.99, n_estimators=50, event=True):
+                seeds=(0,), q=0.99, n_estimators=50, event=True, calibrate="train"):
     mu, sd = fit_scaler(Xtr); Ztr = apply_scaler(Xtr, mu, sd); Zte = apply_scaler(Xte, mu, sd)
-    Zfit, Zval = train_val_split(Ztr, 0.2, 100)
     D = Zte.shape[1]; init = np.zeros(D)  # scaled training mean
-    gf = GapFactory(Zfit)
+    # Native NaNs (e.g. PSM): remembered as a NATIVE mask, then filled causally (past-only, training-mean start),
+    # so nothing is fitted on test data. Native-missing entries stay missing (mask 0) in every scenario.
+    Mn_tr = np.isfinite(Ztr).astype(np.float32); Mn_te = np.isfinite(Zte).astype(np.float32)
+    native = (float(1 - Mn_tr.mean()), float(1 - Mn_te.mean()))
+    Ztr = fill.causal_ffill(np.nan_to_num(Ztr), Mn_tr, init); Zte = fill.causal_ffill(np.nan_to_num(Zte), Mn_te, init)
+    Zfit, Zval = train_val_split(Ztr, 0.2, 100)
+    _, Mn_val = train_val_split(Mn_tr, 0.2, 100)
+    gf = GapFactory(Zfit, calibrate=calibrate)
     pca = PCARecon(0.95).fit(Zfit)
     iso = IsolationForest(n_estimators=n_estimators, random_state=0).fit(Zfit)
-    scenarios = [(m, r) for m in mechs for r in rates] + ([("event", 0.0)] if event else [])
+    scenarios = [("none", 0.0)] + [(m, r) for m in mechs for r in rates] + ([("event", 0.0)] if event else [])
     rows = []
     for mech, rate in scenarios:
         for seed in seeds:
             sid = seed * 1009 + int(rate * 100) * 31 + len(mech) * 7  # same seed for every model
-            Mte = gf.make(mech, Zte, rate, np.random.default_rng(sid), labels=y)
-            Mval_clean = np.ones_like(Zval, dtype=np.float32)
+            Mte_syn = gf.make(mech, Zte, rate, np.random.default_rng(sid), labels=y)
+            Mte = Mte_syn * Mn_te                      # effective mask = synthetic AND native
+            Mval_clean = Mn_val.copy()                 # "clean" validation still carries native gaps
             Mval_match = gf.make("mcar" if mech == "event" else mech, Zval, rate if mech != "event" else 0.3,
-                                 np.random.default_rng(sid + 1))
-            base = dict(machine=name, mech=mech, rate=rate, seed=seed, missing=float(1 - Mte.mean()),
+                                 np.random.default_rng(sid + 1)) * Mn_val
+            base = dict(native_nan_train=native[0], native_nan_test=native[1], machine=name, mech=mech, rate=rate,
+                        seed=seed, synthetic_missing=float(1 - Mte_syn.mean()), missing=float(1 - Mte.mean()),
                         prevalence=mt.prevalence(y))
 
             def emit(model, values, support, s_te, s_val_clean, s_val_match):
