@@ -37,3 +37,14 @@ def test_variance_decomposition_isolates_support():
     s = np.zeros((2, 2, 2, n)); s[:, :, 1, :] = 1.0  # only support matters
     f = main_effect_fractions(s + 1e-9 * np.random.default_rng(0).standard_normal(s.shape))
     assert f["support"] > 0.99 and f["values"] < 0.01 and f["flag"] < 0.01
+
+
+def test_decompose_2x2():
+    from maskaudit.stats import decompose_2x2
+    r = np.random.default_rng(0); n = 30
+    y = np.zeros((2, 2, n)); y[:, 1, :] = 1.0                  # only factor B matters
+    f = decompose_2x2(y + 1e-9 * r.standard_normal(y.shape))
+    assert f["B"] > 0.99 and f["A"] < 0.01 and f["AxB"] < 0.01
+    y2 = np.zeros((2, 2, n)); y2[1, 1, :] = 1.0                # pure interaction plus main effects
+    f2 = decompose_2x2(y2)
+    assert abs(f2["A"] + f2["B"] + f2["AxB"] + f2["residual"] - 1) < 1e-9 and f2["AxB"] > 0.3

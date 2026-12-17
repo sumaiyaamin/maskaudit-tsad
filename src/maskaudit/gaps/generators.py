@@ -4,10 +4,7 @@ MAR/MNAR intercepts are solved on the TRAINING split so the expected missing rat
 the target, then frozen and re-used for validation and test.
 """
 import numpy as np
-
-
-def _sigmoid(x):
-    return 1.0 / (1.0 + np.exp(-x))
+from scipy.special import expit as _sigmoid  # stable for any |x|; the old 1/(1+exp(-x)) overflowed for x < -709
 
 
 def _solve_alpha(score, rate):

@@ -18,3 +18,10 @@ make data     # download SMD + PSM, then: python scripts/inspect_data.py
 
 ## Status
 Done: CPU pipeline, baselines (PCA, IForest, mask-only) and tests. Next: real-data run on Colab, torch LSTM-AE/USAD, SCCA-AD.
+
+## Reproducing the primary baseline analysis
+```bash
+python scripts/validate_results.py results/baselines      # schema, counts, duplicates, ranges, invariants
+python scripts/summarize.py results/baselines             # -> results/summary/{A..E}.csv and SUMMARY.md
+```
+Primary results (SMD 28 machines x 3 seeds, PSM x 2 native policies) are in `results/baselines/`; tuning machine machine-1-1 is excluded from the summary.
