@@ -1,3 +1,4 @@
-mechanism: event_linked # test only, never used for training
-rate_outside: 0.1
-rate_inside: 0.5
+# Event-linked (label-correlated) missingness. TEST ONLY, never used for training.
+# Rates are (outside event, inside event). Neither setting is claimed to be empirically realistic.
+event_leak: {outside: 0.10, inside: 0.50}   # leakage UPPER BOUND
+event_mild: {outside: 0.05, inside: 0.15}   # smaller-contrast sensitivity setting

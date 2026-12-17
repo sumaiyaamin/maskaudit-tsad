@@ -4,6 +4,8 @@ Baselines are fitted on COMPLETE normal training data (they are not mask-trained
 validation and test only. Thresholds: 'clean' = frozen on complete validation scores, 'matched' = recalibrated
 on validation data with the same gap mechanism (unlabelled, normal only). No test labels touch any fit.
 """
+import zlib
+
 import numpy as np
 from sklearn.ensemble import IsolationForest
 
@@ -14,6 +16,23 @@ from .gaps import generators as g
 from .models.mask_only import missing_fraction_score
 from .models.pca_recon import PCARecon
 from .scoring import point_scores
+
+
+def select_channels(X_train):
+    """Channels to KEEP, decided from TRAINING data only: drop channels with no variation among observed
+    training entries (a normal-only model cannot calibrate them). Test data is never consulted."""
+    keep = np.zeros(X_train.shape[1], dtype=bool)
+    for j in range(X_train.shape[1]):
+        v = X_train[:, j][np.isfinite(X_train[:, j])]
+        keep[j] = len(v) > 1 and float(v.std()) >= 1e-8
+    return keep
+
+
+# mechanism families: keep label-correlated missingness clearly apart from the others
+FAMILY = {"none": "none", "mcar": "label_independent", "block": "label_independent", "mar": "value_dependent",
+          "mnar": "value_dependent", "event_leak": "label_correlated", "event_mild": "label_correlated"}
+EVENT_RATES = {"event_leak": (0.10, 0.50),   # leakage UPPER BOUND, not claimed realistic
+               "event_mild": (0.05, 0.15)}   # smaller-contrast sensitivity setting, NOT empirically calibrated
 
 
 def pick_driver(Z_train):
@@ -48,13 +67,25 @@ class GapFactory:
                 return g.apply_mnar(Z, g.fit_mnar(Z, rate, self.beta), rng)
             k = ("mnar", rate); self._p.setdefault(k, g.fit_mnar(self.Z, rate, self.beta))
             return g.apply_mnar(Z, self._p[k], rng)
-        if mech == "event":
-            return g.event_linked(labels, D, self.rout, self.rin, rng)
+        if mech in EVENT_RATES:
+            r_out, r_in = EVENT_RATES[mech]
+            return g.event_linked(labels, D, r_out, r_in, rng)
         raise ValueError(mech)
 
 
 def run_machine(name, Xtr, Xte, y, mechs=("mcar", "block", "mar", "mnar"), rates=(0.1, 0.3, 0.5),
-                seeds=(0,), q=0.99, n_estimators=50, event=True, calibrate="train"):
+                seeds=(0,), q=0.99, n_estimators=50, events=("event_leak", "event_mild"), calibrate="split",
+                drop_constant=True, native_policy="ffill"):
+    """calibrate: "split" (primary) or "train" (shift-realism sensitivity).
+    native_policy: "ffill" (causal fill of native NaNs) or "drop_rows" (sensitivity: fit on rows without native NaN)."""
+    if native_policy not in ("ffill", "drop_rows"):
+        raise ValueError(native_policy)
+    n_total = Xtr.shape[1]
+    keep = select_channels(Xtr) if drop_constant else np.ones(n_total, dtype=bool)
+    if not keep.any():
+        raise ValueError("every channel is constant in training data")
+    dropped = ",".join(str(i) for i in np.where(~keep)[0])
+    Xtr, Xte = Xtr[:, keep], Xte[:, keep]
     mu, sd = fit_scaler(Xtr); Ztr = apply_scaler(Xtr, mu, sd); Zte = apply_scaler(Xte, mu, sd)
     D = Zte.shape[1]; init = np.zeros(D)  # scaled training mean
     # Native NaNs (e.g. PSM): remembered as a NATIVE mask, then filled causally (past-only, training-mean start),
@@ -63,21 +94,29 @@ def run_machine(name, Xtr, Xte, y, mechs=("mcar", "block", "mar", "mnar"), rates
     native = (float(1 - Mn_tr.mean()), float(1 - Mn_te.mean()))
     Ztr = fill.causal_ffill(np.nan_to_num(Ztr), Mn_tr, init); Zte = fill.causal_ffill(np.nan_to_num(Zte), Mn_te, init)
     Zfit, Zval = train_val_split(Ztr, 0.2, 100)
-    _, Mn_val = train_val_split(Mn_tr, 0.2, 100)
+    Mn_fit, Mn_val = train_val_split(Mn_tr, 0.2, 100)
+    n_fit_all = len(Zfit)
+    if native_policy == "drop_rows":
+        Zfit = Zfit[Mn_fit.min(axis=1) > 0]
     gf = GapFactory(Zfit, calibrate=calibrate)
     pca = PCARecon(0.95).fit(Zfit)
     iso = IsolationForest(n_estimators=n_estimators, random_state=0).fit(Zfit)
-    scenarios = [("none", 0.0)] + [(m, r) for m in mechs for r in rates] + ([("event", 0.0)] if event else [])
+    scenarios = [("none", 0.0)] + [(m, r) for m in mechs for r in rates] + [(e, 0.0) for e in events]
     rows = []
     for mech, rate in scenarios:
         for seed in seeds:
-            sid = seed * 1009 + int(rate * 100) * 31 + len(mech) * 7  # same seed for every model
+            sid = seed * 1009 + int(rate * 100) * 31 + zlib.crc32(mech.encode()) % 997  # same seed for every model
             Mte_syn = gf.make(mech, Zte, rate, np.random.default_rng(sid), labels=y)
             Mte = Mte_syn * Mn_te                      # effective mask = synthetic AND native
             Mval_clean = Mn_val.copy()                 # "clean" validation still carries native gaps
-            Mval_match = gf.make("mcar" if mech == "event" else mech, Zval, rate if mech != "event" else 0.3,
+            is_event = mech in EVENT_RATES
+            # event-linked: the matched validation mask is MCAR at the test mask's overall missing rate (label-free)
+            Mval_match = gf.make("mcar" if is_event else mech, Zval, float(1 - Mte_syn.mean()) if is_event else rate,
                                  np.random.default_rng(sid + 1)) * Mn_val
-            base = dict(native_nan_train=native[0], native_nan_test=native[1], machine=name, mech=mech, rate=rate,
+            base = dict(calibration=calibrate, native_policy=native_policy, family=FAMILY[mech],
+                        n_channels=n_total, n_channels_dropped=int((~keep).sum()), dropped_channels=dropped,
+                        n_fit_rows=len(Zfit), n_fit_rows_before_native_drop=n_fit_all,
+                        native_nan_train=native[0], native_nan_test=native[1], machine=name, mech=mech, rate=rate,
                         seed=seed, synthetic_missing=float(1 - Mte_syn.mean()), missing=float(1 - Mte.mean()),
                         prevalence=mt.prevalence(y))
 
