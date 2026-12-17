@@ -8,6 +8,8 @@ import pandas as pd
 
 ap = argparse.ArgumentParser(); ap.add_argument("root"); ap.add_argument("--seeds-smd", type=int, default=3)
 ap.add_argument("--seeds-psm", type=int, default=1)
+ap.add_argument("--smd-tags", nargs="*", default=None,
+                help="validate only these SMD result folders (e.g. smd_train_ffill smd_split_ffill_keepconst); PSM is skipped")
 a = ap.parse_args()
 root = Path(a.root)
 SMD = [f"machine-{i}-{j}" for i, n in [(1, 8), (2, 9), (3, 11)] for j in range(1, n + 1)]
@@ -15,7 +17,7 @@ MECHS = [("none", 0.0)] + [(m, r) for m in ("mcar", "block", "mar", "mnar") for 
 MODELS = ([("pca", v, s) for v in ("filled", "true") for s in ("observed", "all")] +
           [("iforest", v, "all") for v in ("filled", "true")] + [("mask_only", "none", "n/a")])
 KEY = ["machine", "mech", "rate", "seed", "model", "values", "support", "thr_mode"]
-fails, warns = [], []
+fails, warns, drift = [], [], []
 
 
 def check(ok, msg, hard=True):
@@ -23,8 +25,9 @@ def check(ok, msg, hard=True):
         (fails if hard else warns).append(msg)
 
 
-for tag, machines, nseeds in [("smd_split_ffill", SMD, a.seeds_smd), ("psm_split_ffill", ["psm"], a.seeds_psm),
-                              ("psm_split_drop_rows", ["psm"], a.seeds_psm)]:
+TAGS = ([(t, SMD, a.seeds_smd) for t in a.smd_tags] if a.smd_tags else
+        [("smd_split_ffill", SMD, a.seeds_smd), ("psm_split_ffill", ["psm"], a.seeds_psm), ("psm_split_drop_rows", ["psm"], a.seeds_psm)])
+for tag, machines, nseeds in TAGS:
     d = root / tag
     files = sorted(d.glob("*.csv")) if d.exists() else []
     check({f.stem for f in files} == set(machines), f"{tag}: machine files {len(files)} != expected {len(machines)}")
@@ -48,8 +51,13 @@ for tag, machines, nseeds in [("smd_split_ffill", SMD, a.seeds_smd), ("psm_split
         # realised synthetic missingness vs nominal (label-independent and value-dependent only)
         p = df[df.mech.isin(["mcar", "block", "mar", "mnar"])].drop_duplicates(["mech", "rate", "seed"])
         dev = (p.synthetic_missing - p.rate).abs()
-        check(dev.max() < 0.05, f"{n}: realised-vs-nominal missing deviates up to {dev.max():.3f} ({p.loc[dev.idxmax(), 'mech']})")
-        check(dev.max() < 0.02, f"{n}: realised-vs-nominal > 0.02 (max {dev.max():.3f})", hard=False)
+        if (df.calibration == "train").all():   # train-frozen intercepts: realised rates drift by design (sensitivity), so informational
+            drift.append(dev.max())
+        else:
+            check(dev.max() < 0.05, f"{n}: realised-vs-nominal missing deviates up to {dev.max():.3f} ({p.loc[dev.idxmax(), 'mech']})")
+            check(dev.max() < 0.02, f"{n}: realised-vs-nominal > 0.02 (max {dev.max():.3f})", hard=False)
+        check((df.n_channels_dropped == 0).all() if "keepconst" in tag else True, f"{n}: keep-constant run dropped channels")
+        check((df.calibration == ("train" if "_train_" in tag else "split")).all(), f"{n}: calibration column does not match folder {tag}")
         # oracle invariants: clean-value cells must not depend on the gap scenario
         for model, vals, sup in [("pca", "true", "all"), ("iforest", "true", "all")]:
             o = df[(df.model == model) & (df["values"] == vals) & (df.support == sup)]
@@ -78,6 +86,8 @@ if pf.exists() and pd_.exists():
     check(abs(a_.native_nan_train.iloc[0] - b_.native_nan_train.iloc[0]) < 1e-12, "PSM policies: native NaN rate differs")
     check(b_.n_fit_rows.iloc[0] < a_.n_fit_rows.iloc[0], "PSM drop_rows did not remove any fit rows")
     print(f"PSM fit rows: ffill {int(a_.n_fit_rows.iloc[0])}  drop_rows {int(b_.n_fit_rows.iloc[0])}")
+if drift:
+    print(f"train-calibration drift (info only): max |realised - nominal| per machine: median {np.median(drift):.3f}, max {np.max(drift):.3f}")
 print(f"\nHARD FAILURES: {len(fails)}"); [print("  FAIL", m) for m in fails]
 print(f"WARNINGS: {len(warns)}"); [print("  warn", m) for m in warns[:40]]
 sys.exit(1 if fails else 0)
