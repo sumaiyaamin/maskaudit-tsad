@@ -20,11 +20,10 @@ Status: design only. No H2 code has been run. Finalise and tag (`protocol-h2-v1`
 - Optional ablations (not in the counts): SCCA-AD without attention bias; without extra hiding.
 
 ## Window score (primary rule fixed before the evaluation machines are run)
-Candidates: (a) window-mean error assigned to the window's last timestep (default), (b) error at the last timestep only.
-Pilot on machine-1-1 (1-2 seeds) compares both. Rule: keep (a) unless (b) has mean PR-AUC at least 0.01 higher across
-{none, mcar30, block30, mar30, mnar30}. Event recall, delay and post-event false alarms are reported for both but not used to choose.
-This uses machine-1-1 test labels (the designated tuning machine, excluded from inference); if you prefer no test labels at all,
-the fallback is (a) as primary and (b) as sensitivity. Both rules are reported for every evaluation machine.
+Pre-registered (v0.2 of this draft, per the group's decision): PRIMARY = window-mean error assigned to the window's last timestep;
+SENSITIVITY = error at the last timestep only. Both are reported for every evaluation machine and every scenario.
+No test labels, on machine-1-1 or any other machine, are used to choose between them.
+machine-1-1 is used only for debugging and runtime profiling (no metric from it enters a table or a decision).
 
 ## Support calibration (a scoring-pathway switch, crossed with everything)
 - Coverage = observed share of the scored window under the TRUE mask, in both flag settings (the flag controls only what the model sees).

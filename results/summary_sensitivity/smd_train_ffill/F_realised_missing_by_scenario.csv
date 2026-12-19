@@ -1,0 +1,16 @@
+scen,family,mean_realised_missing
+block@10,label_independent,0.10003967049681105
+block@30,label_independent,0.30045284386034365
+block@50,label_independent,0.500246129654072
+event_leak,label_correlated,0.11595857732089944
+event_mild,label_correlated,0.05406807602187729
+mar@10,value_dependent,0.17986417405399274
+mar@30,value_dependent,0.36181766015511974
+mar@50,value_dependent,0.5319988565680421
+mcar@10,label_independent,0.10023590444046769
+mcar@30,label_independent,0.2999833366017282
+mcar@50,label_independent,0.500345653221931
+mnar@10,value_dependent,0.15586274935875408
+mnar@30,value_dependent,0.34511251802797666
+mnar@50,value_dependent,0.5242094390186263
+none,none,0.0

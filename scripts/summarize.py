@@ -11,10 +11,12 @@ from maskaudit.stats import decompose_2x2, holm, paired_summary
 
 ap = argparse.ArgumentParser(); ap.add_argument("root"); ap.add_argument("--out", default="results/summary")
 ap.add_argument("--exclude", nargs="*", default=["machine-1-1"])
+ap.add_argument("--smd-tag", default="smd_split_ffill", help="SMD result folder (primary by default; use a sensitivity folder to summarise it)")
+ap.add_argument("--no-psm", action="store_true", help="skip the PSM table (sensitivity folders have no PSM)")
 a = ap.parse_args()
 root, out = Path(a.root), Path(a.out); out.mkdir(parents=True, exist_ok=True)
 RD = dict(keep_default_na=False, na_values=[""])
-smd = pd.concat([pd.read_csv(f, **RD) for f in sorted((root / "smd_split_ffill").glob("*.csv"))], ignore_index=True)
+smd = pd.concat([pd.read_csv(f, **RD) for f in sorted((root / a.smd_tag).glob("*.csv"))], ignore_index=True)
 smd_all = smd; smd = smd[~smd.machine.isin(a.exclude)]
 M = smd.machine.nunique()
 smd["scen"] = np.where(smd.rate > 0, smd.mech + "@" + (smd.rate * 100).round().astype(int).astype(str), smd.mech)
@@ -91,16 +93,20 @@ for sc in SCENS:
 D = finish(rows, "D_RQ0_mask_only_vs_chance")
 
 # E. PSM (one entity, one seed): descriptive only
-psm = {k: pd.read_csv(root / f"psm_split_{k}" / "psm.csv", **RD) for k in ("ffill", "drop_rows")}
+psm = {} if a.no_psm else {k: pd.read_csv(root / f"psm_split_{k}" / "psm.csv", **RD) for k in ("ffill", "drop_rows")}
 for k, d in psm.items():
     d["scen"] = np.where(d.rate > 0, d.mech + "@" + (d.rate * 100).round().astype(int).astype(str), d.mech)
 cols = CELL + ["scen", "thr_mode"]
-E = (psm["ffill"].set_index(cols)[["pr_auc", "roc_auc", "fa_per_1k", "event_recall"]]
-     .join(psm["drop_rows"].set_index(cols)[["pr_auc", "roc_auc", "fa_per_1k", "event_recall"]], lsuffix="_ffill", rsuffix="_droprows")
-     .reset_index())
-for m in ("pr_auc", "roc_auc", "fa_per_1k", "event_recall"):
+if psm:
+  E = (psm["ffill"].set_index(cols)[["pr_auc", "roc_auc", "fa_per_1k", "event_recall"]]
+       .join(psm["drop_rows"].set_index(cols)[["pr_auc", "roc_auc", "fa_per_1k", "event_recall"]], lsuffix="_ffill", rsuffix="_droprows")
+       .reset_index())
+  for m in ("pr_auc", "roc_auc", "fa_per_1k", "event_recall"):
     E[f"{m}_policy_diff"] = E[f"{m}_droprows"] - E[f"{m}_ffill"]
-E.to_csv(out / "E_PSM_descriptive_both_native_policies.csv", index=False)
+  E.to_csv(out / "E_PSM_descriptive_both_native_policies.csv", index=False)
+# realised synthetic missing rate per scenario (matters for the train-calibration sensitivity)
+(smd.groupby(["scen", "family"]).synthetic_missing.mean().reset_index().rename(columns={"synthetic_missing": "mean_realised_missing"})
+    .to_csv(out / "F_realised_missing_by_scenario.csv", index=False))
 
 # ---- markdown report
 f3 = lambda x: f"{x:+.3f}"
@@ -120,7 +126,7 @@ def fmt(t):
     return t
 
 
-rep = [f"# Baseline summary (generated)\n\nSMD: {M} machines (excluded: {', '.join(a.exclude)}), seed-averaged, 3 seeds. "
+rep = [f"# Baseline summary (generated) - folder `{a.smd_tag}`\n\nSMD: {M} machines (excluded: {', '.join(a.exclude)}), seed-averaged, 3 seeds. "
        f"Mean within-machine seed SD of PR-AUC: {sd_seed:.4f}. Channels dropped per machine (training-only rule): "
        f"min {int(smd_all.groupby('machine').n_channels_dropped.first().min())}, max {int(smd_all.groupby('machine').n_channels_dropped.first().max())}.\n"
        "CIs: bootstrap over machines. p: Wilcoxon signed-rank; p_holm: Holm within each table.\n",
@@ -134,4 +140,4 @@ rep = [f"# Baseline summary (generated)\n\nSMD: {M} machines (excluded: {', '.jo
        "\n## H3 - thresholds (C), PCA filled/all and IForest\n",
        md(fmt(C[(C.model.isin(["pca", "iforest"])) & ((C.support == "all"))]), ["model", "metric", "scen", "contrast", "mean [95% CI]", "p_holm", "sig"])]
 (out / "SUMMARY.md").write_text("\n".join(rep))
-print(f"wrote {out}/ (A,B,C,D,E csv + SUMMARY.md); machines used: {M}")
+print(f"wrote {out}/ (A-F csv + SUMMARY.md); machines used: {M}")

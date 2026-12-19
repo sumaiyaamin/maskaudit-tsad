@@ -25,3 +25,11 @@ python scripts/validate_results.py results/baselines      # schema, counts, dupl
 python scripts/summarize.py results/baselines             # -> results/summary/{A..E}.csv and SUMMARY.md
 ```
 Primary results (SMD 28 machines x 3 seeds, PSM x 2 native policies) are in `results/baselines/`; tuning machine machine-1-1 is excluded from the summary.
+
+## Sensitivity runs and H2 (status)
+- Primary results (`results/baselines/smd_split_ffill`, PSM folders) are frozen; see `results/baselines/PRIMARY.sha256`.
+- Sensitivities: `smd_train_ffill` (train-frozen MAR/MNAR intercepts) and `smd_split_ffill_keepconst` (constant channels kept).
+  Summaries: `results/summary_sensitivity/`; comparison with primary: `results/summary_sensitivity/COMPARISON.md`.
+  Conclusion: primary conclusions are robust; train calibration inflates realised MAR/MNAR missing rates (mean 0.16-0.53 for nominal 0.1-0.5).
+- H2 protocol: `PROTOCOL_H2.md` (draft, separate from `PROTOCOL.md`). Numpy core in `src/maskaudit/h2/` (windows, scoring rules,
+  support calibration, training masks); torch models are the next step (run on Colab). See `HANDOFF.md`.
