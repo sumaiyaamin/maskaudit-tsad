@@ -45,6 +45,16 @@ def test_tsl_matches_numpy_reference_within_window():
         np.testing.assert_allclose((got[b] * L)[has_prev], ref[has_prev], atol=1e-5)
 
 
+def test_tsl_window_boundary_documented_behaviour():
+    m = torch.ones(1, L, 2); m[0, :, 0] = 0; m[0, 5:, 1] = 0           # ch0 never observed; ch1 observed only at steps 0..4
+    tsl = time_since_last_seen_window(m)[0]
+    t = torch.arange(L).float()
+    assert torch.allclose(tsl[:, 0], (t + 1) / L)                       # no observation in window: (t+1)/L, reaches 1.0 at the end
+    assert tsl[-1, 0].item() == 1.0
+    assert (tsl[:5, 1] == 0).all() and torch.allclose(tsl[5:, 1], (t[5:] - 4) / L)
+    assert tsl.min() >= 0 and tsl.max() <= 1.0
+
+
 def test_causal_refill_is_causal_and_keeps_observed():
     x, m = batch(1)
     y = causal_refill(x, m)
@@ -158,13 +168,25 @@ def test_attention_bias_values_and_flag():
     model = small("scca_ad", "actual", bias_lambda=1.0, eps=1e-2)
     m = torch.ones(2, L, D); m[0, :, 0] = 0; m[0, : L // 2, 1] = 0
     bias = model.attention_bias(m)
-    assert bias.shape == (2, D) and torch.isfinite(bias).all()
-    assert torch.isclose(bias[0, 0], torch.log(torch.tensor(1e-2)), atol=1e-5)          # fully missing channel
-    assert torch.isclose(bias[0, 1], torch.log(torch.tensor(0.5 + 1e-2)), atol=1e-5)
-    assert torch.isclose(bias[1, 2], torch.log(torch.tensor(1.0 + 1e-2)), atol=1e-5)
-    assert (bias[0, 0] < bias[0, 1]) and (bias[0, 1] < bias[0, 2])                       # less observed -> lower bias
-    allobs = small("scca_ad", "allobs"); assert allobs.attention_bias(m).abs().sum() == 0
+    assert bias.shape == (2, L, D) and torch.isfinite(bias).all()
+    e = 1e-2
+    assert torch.allclose(bias[0, :, 0], torch.full((L,), float(np.log(e))), atol=1e-5)      # never observed
+    t = torch.arange(1, L + 1).float()
+    r1 = torch.where(torch.arange(L) < L // 2, torch.zeros(L), (torch.arange(L) - L // 2 + 1).float()) / t
+    assert torch.allclose(bias[0, :, 1], torch.log(r1 + e), atol=1e-5)                       # cumulative share, channel-specific
+    assert torch.allclose(bias[1], torch.full((L, D), float(np.log(1 + e))), atol=1e-5)
+    assert (bias[0, -1, 0] < bias[0, -1, 1]) and (bias[0, -1, 1] < bias[0, -1, 2])
+    assert small("scca_ad", "allobs").attention_bias(m).abs().sum() == 0                       # exactly zero under allobs
     assert small("scca_ad", "actual", use_bias=False).attention_bias(m).abs().sum() == 0
+
+
+def test_attention_bias_uses_no_future_mask():
+    model = small("scca_ad", "actual")
+    m = (torch.rand(3, L, D, generator=torch.Generator().manual_seed(2)) > 0.4).float()
+    k = L // 2
+    m2 = m.clone(); m2[:, k:] = 1.0 - m2[:, k:]
+    assert torch.equal(model.attention_bias(m)[:, :k], model.attention_bias(m2)[:, :k])
+    assert not torch.equal(model.attention_bias(m)[:, k:], model.attention_bias(m2)[:, k:])
 
 
 def test_attention_bias_lowers_attention_to_sparse_channels():
@@ -211,13 +233,39 @@ def test_lstm_stable_with_degenerate_masks():
             assert torch.isfinite(loss); loss.backward()
 
 
-def test_scca_is_causal_in_time():
-    model = small("scca_ad", "actual").eval(); x, m = batch()
-    x2 = x.clone(); m2 = m.clone(); x2[:, -5:] += 10.0; m2[:, -5:] = 1.0 - m2[:, -5:]
-    # tsl and the window-level observed share depend on the whole window mask, so only compare with mask unchanged
+@pytest.mark.parametrize("flag", ["actual", "allobs"])
+@pytest.mark.parametrize("k", [1, L // 2, L - 1])
+def test_scca_full_model_is_causal_in_values_and_mask(flag, k):
+    """Change BOTH values and mask from step k on (attention bias, tsl, CNN, attention, head all included):
+    outputs before step k must be bit-for-bit unchanged."""
+    model = small("scca_ad", flag).eval(); x, m = batch(11, 0.4)
+    x2, m2 = x.clone(), m.clone()
+    x2[:, k:] += 10.0; m2[:, k:] = 1.0 - m2[:, k:]
     with torch.no_grad():
-        a = model(x, m); b = model(x2, m)
-    assert torch.allclose(a[:, :-5], b[:, :-5], atol=1e-5)
+        a, b = model(x, m), model(x2, m2)
+    assert torch.allclose(a[:, :k], b[:, :k], atol=1e-6, rtol=0)
+    if flag == "actual":
+        assert not torch.allclose(a[:, k:], b[:, k:])             # the change is visible at/after k (test can fail)
+
+
+def test_causality_test_detects_a_leak():
+    """Sanity: a window-level share (the earlier design) would FAIL the causality check above."""
+    model = small("scca_ad", "actual").eval(); x, m = batch(11, 0.4)
+    orig = model.attention_bias
+    def leaky(mm):
+        share = mm.float().mean(dim=1, keepdim=True).expand_as(mm)
+        return model.bias_lambda * torch.log(share + model.eps)
+    model.attention_bias = leaky
+    m2 = m.clone(); m2[:, -5:] = 1.0 - m2[:, -5:]
+    with torch.no_grad():
+        assert not torch.allclose(model(x, m)[:, :-5], model(x, m2)[:, :-5], atol=1e-6)
+    model.attention_bias = orig
+
+
+def test_lstm_ae_is_window_level_not_causal():
+    model = small("lstm_ae", "actual").eval(); x, m = batch(); x2 = x.clone(); x2[:, -3:] += 10.0
+    with torch.no_grad():
+        assert not torch.allclose(model(x, m)[:, :-3], model(x2, m)[:, :-3])   # documented: whole-window bottleneck
 
 
 def test_extra_hiding_properties():
