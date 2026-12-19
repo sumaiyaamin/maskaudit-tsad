@@ -1,6 +1,20 @@
 """H2 models (PyTorch): LSTM-AE and SCCA-AD, following PROTOCOL_H2.md.
 
-Conventions: tensors are (B, L, D); mask m = 1 observed, 0 missing. Models take
+Conventions: tensors are (B, L, D); mask m = 1 observed, 0 missing.
+
+Window-local features (documented per the group's review):
+* tsl (time since last seen): computed INSIDE each window. Boundary initialisation: the window starts with no history, so a
+  channel unobserved at steps 0..t has tsl = (t + 1) / L (as if last seen at step -1). A channel with NO observation in the
+  whole window therefore has tsl = (t + 1) / L at every step t, rising to 1.0 at the last step. Observed entries have tsl = 0.
+  Scaling: tsl is divided by the window length L (100 in the protocol), so tsl is in [0, 1].
+* Value fill, two levels: (i) the pipeline forward-fills the whole SERIES causally before windowing (training-mean start), so
+  a window's first steps may carry values from before the window; (ii) entries hidden artificially during SCCA-AD training
+  are refilled IN-WINDOW with the last still-visible value of that window, or 0 (= training mean in standardised units) if the
+  channel has no visible value earlier in the window. So at a window boundary the two fills can differ for the same entry.
+  The model itself never fills: it receives x as given.
+* Causality: SCCA-AD output at step t depends only on x, m at steps <= t (causal CNN, per-step cross-channel attention,
+  cumulative-share bias). LSTM-AE is a sequence autoencoder (final hidden state summarises the whole window) and is NOT causal;
+  it is a window-level reconstruction model by design. Models take
 ``forward(x, m)`` where ``x`` is the value input already filled by the pipeline (causal forward fill, so values at
 missing entries are never used raw) and ``m`` is the TRUE mask of the window. The mask flag is a model attribute:
 
@@ -104,9 +118,10 @@ class SCCAAD(nn.Module):
     1. Per-channel features [value, mask, tsl] -> shared (channel-agnostic weights) dilated causal 1D-CNN -> h_c.
     2. Channel embedding added to h_c.
     3. Cross-channel attention at each time step over channels, with key-side logit bias
-         lambda * log(observed_share_k + eps),
-       observed_share_k = share of observed entries of channel k in the window (1 under flag allobs, so the bias is 0).
-       Logits are computed in float32; eps > 0 keeps the bias finite (a fully missing channel gets lambda*log(eps)).
+         lambda * log(r[t,k] + eps),
+       Revised (causal): observed_share is the CUMULATIVE share r[t,k] = sum(m[:t+1,k]) / (t+1), so the bias at step t uses
+       only mask values up to t, is channel-specific (per key channel k) and is exactly 0 under flag allobs.
+       Logits are computed in float32; eps > 0 keeps the bias finite (a channel unobserved so far gets lambda*log(eps)).
     3b. Output head per channel (shared weights + channel embedding) from [h_c, attention context_c].
     Training: extra hiding of ``hide_rate`` of the observed entries, with loss weight 1 + gamma*u on the hidden entries
     (u = 1 for hidden, 0 otherwise) and weight 1 on visible observed entries; missing entries have weight 0.
@@ -137,11 +152,14 @@ class SCCAAD(nn.Module):
         return x, m, time_since_last_seen_window(m)
 
     def attention_bias(self, mm):
-        """(B, D) key bias from the mask the model sees (all ones under allobs -> exactly 0)."""
+        """(B, L, D) key-side bias: lambda * log(r[t,d] + eps), r[t,d] = cumulative observed share of channel d up to and
+        including step t (uses no future mask values). Exactly 0 under flag allobs or use_bias=False."""
+        B, L, D = mm.shape
         if not self.use_bias or self.flag == "allobs":
-            return torch.zeros(mm.shape[0], mm.shape[2], device=mm.device, dtype=torch.float32)
-        share = mm.float().mean(dim=1)
-        return self.bias_lambda * torch.log(share + self.eps)
+            return torch.zeros(B, L, D, device=mm.device, dtype=torch.float32)
+        steps = torch.arange(1, L + 1, device=mm.device, dtype=torch.float32).view(1, L, 1)
+        r = mm.float().cumsum(dim=1) / steps
+        return self.bias_lambda * torch.log(r + self.eps)
 
     def forward(self, x, m):
         B, L, D = x.shape
@@ -159,8 +177,8 @@ class SCCAAD(nn.Module):
         k = self.k(h).view(B, L, D, H, dh).float()
         val = self.v(h).view(B, L, D, H, dh)
         logits = torch.einsum("bldhe,blkhe->bldkh", q, k) / math.sqrt(dh)  # (B, L, D_query, D_key, H)
-        bias = self.attention_bias(mm)                                    # (B, D_key)
-        logits = logits + bias.view(B, 1, 1, D, 1)
+        bias = self.attention_bias(mm)                                    # (B, L, D_key)
+        logits = logits + bias.view(B, L, 1, D, 1)
         att = torch.softmax(logits, dim=3).to(val.dtype)
         ctx = torch.einsum("bldkh,blkhe->bldhe", att, val).reshape(B, L, D, C)
         ctx = self.attn_out(ctx)

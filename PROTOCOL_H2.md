@@ -39,3 +39,13 @@ machine-1-1 is used only for debugging and runtime profiling (no metric from it 
   Bootstrap CI over machines, Wilcoxon, Holm within each table.
 - SCCA-AD success rule unchanged: >= 0.02 smaller PR-AUC drop than LSTM-AE+mask under shift, CI excludes 0, <= 0.02 loss when matched.
 - Metrics: PR-AUC (primary, with prevalence), ROC-AUC, event recall, false alarms per 1k, delay; ROC curve and confusion matrix for the report.
+
+## Model design details (v0.3, after review)
+- Window-local TSL: computed inside each window; a channel unobserved since the window start has tsl = (t+1)/L (as if last seen at step -1),
+  so a channel with no observation in the window has tsl = (t+1)/L throughout, reaching 1.0 at the last step; observed entries 0; scaled by L.
+- Value fill: the pipeline forward-fills the whole series (training-mean start) before windowing; artificially hidden entries in SCCA-AD training are
+  refilled in-window with the last still-visible value, or 0 (standardised training mean) if none earlier in the window. The two can differ at window starts.
+- SCCA-AD attention bias (revised, causal): key-channel bias lambda*log(r[t,d] + eps), r[t,d] = sum(m[:t+1,d])/(t+1) (cumulative observed share).
+  Channel-specific, no future mask information, exactly 0 under allobs. lambda = 1 (fixed), eps = 0.01. SCCA-AD output at t depends only on steps <= t.
+- LSTM-AE is a window-level autoencoder (not causal by design); scoring rules are unchanged (window-mean primary, last-timestep sensitivity).
+- Frozen architecture hyperparameters (not to be tuned on test labels): LSTM hidden 64 / latent 32 / 1 layer; SCCA-AD 32 channels, 4 heads, dilations (1,2,4,8), hide 0.2, gamma 1.
