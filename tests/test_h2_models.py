@@ -313,3 +313,22 @@ def test_real_width_forward_smoke():
     with torch.no_grad():
         assert model(x, m).shape == (2, 100, 38)
     assert LSTMAE(38).eval()(x, m).shape == (2, 100, 38)
+
+
+def test_scca_extra_hiding_is_invisible_to_allobs_and_visible_to_actual():
+    """PROTOCOL_H2 section 4: under allobs the model is mask-blind even for artificially hidden entries (it sees only the refilled values);
+    under actual it sees m_in = 0 there. Hidden entries are upweighted in the loss through u, which is a loss weight, never a model input."""
+    x, m = batch(); gen = torch.Generator().manual_seed(3)
+    for flag, blind in (("allobs", True), ("actual", False)):
+        model = small("scca_ad", flag, hide_rate=0.2).eval()
+        x_in, m_in, u = model.hide_extra(x, m, gen)
+        assert u.sum() > 0 and (m_in[u > 0] == 0).all() and (m[u > 0] == 1).all()          # hidden entries were observed
+        w = m * (1 + model.gamma * u); tgt = x
+        with torch.no_grad():
+            a = model(x_in, m_in); b = model(x_in, m)                                       # same values, mask with / without the hiding
+        assert torch.equal(a, b) == blind
+        if blind:
+            v, mm, tsl = model.model_inputs(x_in, m_in)
+            assert (mm == 1).all() and (tsl == 0).all() and torch.equal(v, x_in)
+            assert torch.equal(model.loss_prepared(x_in, m_in, tgt, w), model.loss_prepared(x_in, m, tgt, w))
+        assert (w[u > 0] == 1 + model.gamma).all() and (w[(u == 0) & (m > 0)] == 1).all()

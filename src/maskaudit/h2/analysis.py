@@ -1,0 +1,89 @@
+"""Pre-registered primary H2 analysis (numpy/pandas; no torch). Implements PROTOCOL_H2.md section 6 exactly.
+Canonical row: LSTM-AE / window-mean / support all / raw (uncalibrated) / thr_mode clean. PR-AUC does not depend on the threshold, so the
+`matched` twin of each cell is only asserted to be identical and then dropped: every (machine, scheme, flag, seed, scenario) is ONE observation."""
+import numpy as np
+import pandas as pd
+
+from .. import stats
+
+CELL = dict(window_rule="window_mean", support="all", calibrated=False)
+KEY = ["machine", "model", "train_scheme", "flag", "seed", "test_mech"]
+SINGLE = ("clean", "mcar30", "block30", "mnar30")
+SCEN = {"clean": "none", "mcar30": "mcar", "block30": "block", "mnar30": "mnar"}      # matched pairs
+SHIFT_SCEN = ("mcar", "block", "mnar", "mar")                                         # SCCA-AD shifted set
+PREDICTED = {"matched": +1, "shifted": -1, "matched_minus_shifted": +1}               # predicted sign of the mean delta (H1 alternatives)
+
+
+def read_csv(p):
+    return pd.read_csv(p, keep_default_na=False, na_values=[""])
+
+
+def canonical_rows(df, model):
+    """One row per KEY for the primary cell of `model`; raises if the clean and matched PR-AUC of any cell differ or a cell is not unique."""
+    d = df[(df.model == model) & (df.window_rule == CELL["window_rule"]) & (df.support == CELL["support"]) & (df.calibrated.astype(str) == "False")]
+    g = d.groupby(KEY).pr_auc.agg(["min", "max", "size"])
+    if len(g) == 0:
+        raise ValueError(f"no rows for {model}")
+    if not (g["size"] == 2).all():
+        raise ValueError("each primary cell must have exactly one clean and one matched row")
+    if not ((g["max"] - g["min"]).abs() <= 1e-12).all():
+        raise ValueError("PR-AUC differs between clean and matched threshold rows (it must be threshold-independent)")
+    out = d[d.thr_mode == "clean"]
+    assert not out.duplicated(KEY).any() and len(out) == len(g)
+    return out
+
+
+def machine_deltas(canon, scheme, seeds=3):
+    """delta = PR-AUC(actual) - PR-AUC(allobs), seeds averaged first. Index (machine, test_mech)."""
+    d = canon[canon.train_scheme == scheme]
+    if not (d.groupby(["machine", "test_mech", "flag"]).seed.nunique() == seeds).all():
+        raise ValueError(f"{scheme}: every machine/scenario/flag needs {seeds} seeds")
+    p = d.groupby(["machine", "test_mech", "flag"]).pr_auc.mean().unstack("flag")
+    if p.isna().any().any():
+        raise ValueError(f"{scheme}: missing flag")
+    return p["actual"] - p["allobs"]
+
+
+def contrasts(canon_lstm, seeds=3):
+    """Per machine: matched = mean delta over the 4 diagonal cells; shifted = mean over the 12 off-diagonal cells (scenarios none/mcar/block/mnar); difference."""
+    rows = {}
+    for s in SINGLE:
+        for m, v in machine_deltas(canon_lstm, s, seeds).items():
+            if m[1] in SCEN.values():
+                rows[(m[0], s, m[1])] = v
+    c = pd.Series(rows)
+    out = {}
+    for mach in sorted({k[0] for k in c.index}):
+        cell = {(s, t): c[(mach, s, t)] for s in SINGLE for t in SCEN.values()}
+        mt = np.mean([v for (s, t), v in cell.items() if SCEN[s] == t]); sh = np.mean([v for (s, t), v in cell.items() if SCEN[s] != t])
+        assert sum(SCEN[s] == t for (s, t) in cell) == 4 and sum(SCEN[s] != t for (s, t) in cell) == 12
+        out[mach] = dict(matched=mt, shifted=sh, matched_minus_shifted=mt - sh)
+    return pd.DataFrame(out).T
+
+
+def primary_tests(C, alpha=0.05):
+    """Three primary contrasts. Two-sided Wilcoxon signed-rank (vs 0), percentile bootstrap CI of the mean over machines, Holm over the 3.
+    `supported` = mean has the predicted sign AND Holm-adjusted p < alpha AND the bootstrap CI excludes 0 on the predicted side."""
+    res = {k: stats.paired_summary(C[k].to_numpy(), seed=0) for k in PREDICTED}
+    adj = stats.holm([res[k]["p"] for k in PREDICTED])
+    for k, a in zip(PREDICTED, adj):
+        r = res[k]; r["p_holm"] = a; sign = PREDICTED[k]
+        r["supported"] = bool(np.sign(r["mean"]) == sign and a < alpha and (r["ci_lo"] > 0 if sign > 0 else r["ci_hi"] < 0))
+    return pd.DataFrame(res).T
+
+
+def scca_success(canon_lstm, canon_scca, seeds=3, n_boot=5000):
+    """D = (LSTM-AE shifted drop) - (SCCA-AD shifted drop); N = PR-AUC(SCCA-AD, none) - PR-AUC(LSTM-AE, none). Mixture-trained, flag actual."""
+    def per_machine(canon, model):
+        d = canon[(canon.train_scheme == "mixture") & (canon.flag == "actual")]
+        if not (d.groupby(["machine", "test_mech"]).seed.nunique() == seeds).all():
+            raise ValueError(f"{model}: needs {seeds} seeds per machine/scenario")
+        p = d.groupby(["machine", "test_mech"]).pr_auc.mean().unstack("test_mech")
+        return p["none"], p["none"] - p[list(SHIFT_SCEN)].mean(axis=1)
+    ln, ld = per_machine(canon_lstm, "lstm_ae"); sn, sd = per_machine(canon_scca, "scca_ad")
+    if list(ln.index) != list(sn.index):
+        raise ValueError("models must cover the same machines")
+    D, N = (ld - sd).to_numpy(), (sn - ln).to_numpy()
+    d_lo, d_hi = stats.bootstrap_ci(D, n=n_boot); n_lo, n_hi = stats.bootstrap_ci(N, n=n_boot)
+    c1 = bool(D.mean() >= 0.02 and d_lo > 0.02); c2 = bool(n_lo > -0.02)
+    return dict(D_mean=float(D.mean()), D_ci=(d_lo, d_hi), N_mean=float(N.mean()), N_ci=(n_lo, n_hi), cond_i=c1, cond_ii=c2, supported=c1 and c2)
