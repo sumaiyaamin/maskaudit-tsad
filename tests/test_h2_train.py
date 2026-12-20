@@ -90,3 +90,9 @@ def test_mixture_trains_with_flag_independent_masks_and_weights(prep, name):
     assert _train(name, pr, "mixture", "actual", seed=1, cfg=cfg)[1]["mask_hashes"] != a["mask_hashes"]
     rows = P.evaluate_model(make_err_fn(m1), pr, "mixture", "actual", name, "machine-x", 0, y=y, L=50, val_stride=10, batch=64)
     assert len(rows) == 112 and all(r["finite"] for r in rows) and {r["relation"] for r in rows} == {"mixture"}
+
+
+def test_frozen_config_matches_runner_validator_config():
+    from maskaudit.h2 import jobs as J
+    from maskaudit.h2.train import TRAIN_CFG
+    assert dict(TRAIN_CFG) == J.FROZEN_CFG
