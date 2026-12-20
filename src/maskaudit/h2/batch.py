@@ -12,7 +12,7 @@ from . import jobs as J
 from . import pipeline as P
 
 KEYS = ["test_mech", "window_rule", "support", "calibrated", "thr_mode"]
-METRICS = ["pr_auc", "roc_auc", "fa_per_1k", "event_recall"]        # delay may legitimately be NaN (event never detected)
+METRICS = ["pr_auc", "roc_auc", "fa_per_1k", "event_recall"]        # always finite; delay is NaN ONLY when event_recall == 0 (no event detected)
 
 
 def _read(p):
@@ -54,6 +54,18 @@ def check_batch(out_root, machine, mode="eval"):
             chk(c in df and np.isfinite(df[c]).all() and (df[c] >= 0).all(), f"{n}: metric {c} missing, non-finite or negative")
         for c in ("pr_auc", "roc_auc", "event_recall"):
             chk(c in df and ((df[c] >= 0) & (df[c] <= 1)).all(), f"{n}: {c} outside [0,1]")
+        if "delay" in df and "event_recall" in df:
+            nan_d = df.delay.isna(); rec0 = df.event_recall == 0
+            chk(not (nan_d & ~rec0).any(), f"{n}: delay is NaN although an event was detected (event_recall > 0)")
+            chk(not (~nan_d & rec0).any(), f"{n}: delay is set although no event was detected (event_recall == 0)")
+            chk(np.isfinite(df.delay[~nan_d]).all() and (df.delay[~nan_d] >= 0).all(), f"{n}: delay negative or infinite")
+        else:
+            fails.append(f"{n}: delay or event_recall column missing")
+        for c in ("test_mask_sha", "val_mask_sha"):
+            chk(c in df and df[c].astype(str).str.len().gt(0).all(), f"{n}: column {c} missing or empty")
+        if {"threshold", "test_mech"} <= set(df):
+            ev = df[df.test_mech.isin(P.EVENT_SCENARIOS)].pivot_table(index=["test_mech", "window_rule", "support", "calibrated"], columns="thr_mode", values="threshold")
+            chk(len(ev) > 0 and np.allclose(ev["clean"], ev["matched"]), f"{n}: event scenarios must use the clean threshold for thr_mode matched (no label-derived threshold)")
         chk("prevalence" in df and df.prevalence.between(0, 1, inclusive="neither").all(), f"{n}: prevalence missing or invalid")
         chk(df.n_scored.nunique() == 1, f"{n}: n_scored varies inside the run")
         # ---- 3. JSON ----
@@ -93,6 +105,13 @@ def check_batch(out_root, machine, mode="eval"):
             ih = [by[(model, scheme, sd, "actual")]["init_hash"] for sd in range(J.N_SEEDS) if (model, scheme, sd, "actual") in by]
             chk(len(set(ih)) == len(ih), f"{model}/{scheme}: initial weights do not differ between seeds")
     # test masks are flag-, model- and scheme-independent: realised missing rates must agree for each (seed, scenario)
+    # exact test-mask (and matched-validation-mask) hashes: one per (seed, scenario) across ALL models, schemes and flags; stochastic scenarios differ between seeds
+    hs = pd.concat([r["_df"][["seed", "test_mech", "test_mask_sha", "val_mask_sha"]] for r in runs if {"test_mask_sha", "val_mask_sha"} <= set(r["_df"])] or [pd.DataFrame(columns=["seed", "test_mech", "test_mask_sha", "val_mask_sha"])])
+    for c in ("test_mask_sha", "val_mask_sha"):
+        multi = hs.groupby(["seed", "test_mech"])[c].nunique()
+        chk((multi == 1).all(), f"{c} differs between runs of the same seed and scenario: {multi[multi > 1].index.tolist()[:4]}")
+    t1 = hs.drop_duplicates(["seed", "test_mech"]).groupby("test_mech").test_mask_sha.nunique()
+    chk(len(hs) == 0 or (all(t1[k] == J.N_SEEDS for k in t1.index if k != "none") and t1.get("none", 1) == 1), "test masks do not differ between seeds (or 'none' is not a single mask)")
     allr = pd.concat([r["_df"][["seed", "test_mech", "rate", "synthetic_missing", "missing"]] for r in runs])
     spread = allr.groupby(["seed", "test_mech", "rate"])[["synthetic_missing", "missing"]].agg(lambda s: s.max() - s.min())
     chk((spread.fillna(0) < 1e-9).all().all(), "test masks differ between runs of the same seed/scenario")

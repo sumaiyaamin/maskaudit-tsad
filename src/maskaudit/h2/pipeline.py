@@ -8,7 +8,7 @@ DATA SEPARATION (see RUNNER_H2.md)
               event masks (test-only stress masks, as in the baselines); never any fit, calibration or threshold.
 Scaler, channel selection, driver channel and gap-factory intercepts come from fit rows / training data only.
 """
-import zlib
+import hashlib, zlib
 
 import numpy as np
 
@@ -72,6 +72,11 @@ def prepare_machine(Xtr, Xte, window=L_DEFAULT):
                 n_channels=len(keep), n_dropped=int((~keep).sum()))
 
 
+def mask_sha(M):
+    """Exact hash of a binary mask (used to verify that test masks are identical across models, schemes and flags)."""
+    return hashlib.sha256(np.ascontiguousarray(np.asarray(M) > 0.5, dtype=np.uint8).tobytes()).hexdigest()[:20]
+
+
 def window_ends(T, L, stride):
     return np.arange(L - 1, T, stride)
 
@@ -132,14 +137,17 @@ def evaluate_model(err_fn, prep, train_scheme, flag, model_name, machine, seed, 
         Mte_syn = gf.make(mech, Zte, rate, np.random.default_rng(sid), labels=y)
         Mte = Mte_syn * Mn_te
         is_event = mech in EVENT_RATES
-        Mvm = gf.make("mcar" if is_event else mech, Zval, float(1 - Mte_syn.mean()) if is_event else rate,
-                      np.random.default_rng(sid + 1)) * Mn_val
+        # Event scenarios: the test mask is label-linked, so NOTHING derived from it (not even its realised missing rate) may reach a threshold.
+        # Their "matched" threshold is therefore the clean (frozen) one: identical values, same grid shape. Other scenarios: matched validation mask
+        # with the test scenario's mechanism and nominal rate (label-free).
+        Mvm = Mn_val if is_event else gf.make(mech, Zval, rate, np.random.default_rng(sid + 1)) * Mn_val
         s_te, c_te = score_series(err_fn, fill.causal_ffill(Zte, Mte, init), Mte, t_ends, L, batch)
         s_vc, c_vc = score_series(err_fn, fill.causal_ffill(Zval, Mn_val, init), Mn_val, v_ends, L, batch)
-        s_vm, c_vm = score_series(err_fn, fill.causal_ffill(Zval, Mvm, init), Mvm, v_ends, L, batch)
+        s_vm, c_vm = (s_vc, c_vc) if is_event else score_series(err_fn, fill.causal_ffill(Zval, Mvm, init), Mvm, v_ends, L, batch)
         base = dict(machine=machine, model=model_name, train_scheme=train_scheme, flag=flag, seed=seed, test_mech=mech,
                     rate=rate, relation=relation(train_scheme, mech), family=FAMILY[mech],
                     synthetic_missing=float(1 - Mte_syn.mean()), missing=float(1 - Mte.mean()),
+                    test_mask_sha=mask_sha(Mte), val_mask_sha=mask_sha(Mvm),
                     n_scored=len(t_ends), n_channels=prep["n_channels"], n_channels_dropped=prep["n_dropped"],
                     prevalence=np.nan if y is None else mt.prevalence(y_end))
         for r in RULES:

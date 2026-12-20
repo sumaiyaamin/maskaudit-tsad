@@ -21,7 +21,7 @@ def fake_rows(job, n_scored=900, mode="eval"):
                     for t in ("clean", "matched"):
                         rows.append(dict(machine=job.machine, model=job.model, train_scheme=job.scheme, flag=job.flag, seed=job.seed, test_mech=mech, rate=rate,
                                          relation=P.relation(job.scheme, mech), synthetic_missing=0.1 + 0.01 * job.seed, missing=0.12 + 0.01 * job.seed,
-                                         n_scored=n_scored, prevalence=0.05, window_rule=r, support=s, calibrated=c, thr_mode=t, threshold=1.0,
+                                         n_scored=n_scored, prevalence=0.05, test_mask_sha=_h('tm', mech, 0 if mech == 'none' else job.seed), val_mask_sha=_h('vm', mech, job.seed), window_rule=r, support=s, calibrated=c, thr_mode=t, threshold=1.0,
                                          score_min=0.0, score_max=2.0, finite=True, pr_auc=0.3, roc_auc=0.7, fa_per_1k=5.0, event_recall=0.5, delay=3.0))
     return pd.DataFrame(rows)
 
