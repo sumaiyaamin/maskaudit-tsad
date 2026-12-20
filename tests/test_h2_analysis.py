@@ -117,3 +117,43 @@ def test_primary_table_reports_pseudomedian_and_requires_its_sign():
     # mean positive but pseudomedian negative (one huge outlier machine): must NOT be "supported"
     C2 = C.copy(); C2["matched"] = [-0.02] * 9 + [0.90]
     T2 = A.primary_tests(C2); assert T2.loc["matched", "mean"] > 0 > T2.loc["matched", "pseudomedian"] and not T2.loc["matched", "supported"]
+
+
+def _exact_signed_rank_p(d):
+    """Reference: exact two-sided sign-flip permutation p of the signed-rank statistic, average ranks for ties, zeros discarded."""
+    import itertools
+    from scipy.stats import rankdata
+    d = np.asarray(d, float); d = d[d != 0]; r = rankdata(np.abs(d)); mean = r.sum() / 2; obs = abs(r[d > 0].sum() - mean)
+    vals = np.array([sum(rr for rr, s in zip(r, sg) if s) for sg in itertools.product([0, 1], repeat=len(d))])
+    return float(np.mean(np.abs(vals - mean) >= obs - 1e-9))
+
+
+@pytest.mark.parametrize("d", [[-.05, .02, .031, -.044, .052, .063, .017, .081, -.009, .1],          # no ties
+                               [-.05, .02, .02, -.04, .05, .06, .05, .08, -.01, .1],                   # tied absolute values
+                               [0, .02, -.03, .04, .05, -.06, .07, .08, .09, .1],                      # a zero difference (discarded)
+                               [0, .02, -.02, .04, .05, -.06, .05, .08, .09, .1]])                     # ties and a zero
+def test_wilcoxon_p_is_the_exact_signed_rank_permutation_p_with_ties_and_zeros(d):
+    from maskaudit import stats
+    assert abs(stats.wilcoxon_vs_zero(d) - _exact_signed_rank_p(d)) < 1e-12
+
+
+def test_all_zero_differences_give_p_one_and_n10_minimum_p():
+    from maskaudit import stats
+    assert stats.wilcoxon_vs_zero(np.zeros(10)) == 1.0
+    assert abs(stats.wilcoxon_vs_zero(np.arange(1, 11) * 0.01) - 2 / 1024) < 1e-15
+
+
+def test_holm_values_and_primary_table_uses_them():
+    from maskaudit import stats
+    assert np.allclose(stats.holm([0.01, 0.04, 0.03]), [0.03, 0.06, 0.06]) and np.allclose(stats.holm([0.5, 0.2, 0.001]), [0.5, 0.4, 0.003])
+    rng = np.random.default_rng(0)
+    noisy = lambda i, s, f, sc, sd: pr_flag(i, s, f, sc, sd) + (_noise(0.02, i, s, sc, sd) if f == "actual" else 0)
+    T = A.primary_tests(A.contrasts(A.canonical_rows(build("lstm_ae", SINGLE, noisy), "lstm_ae")))
+    assert np.allclose(T.p_holm.astype(float), stats.holm(T.p.astype(float))) and (T.p_holm.astype(float) >= T.p.astype(float)).all()
+    assert T.p.astype(float).between(2 / 1024 - 1e-12, 1).all()
+
+
+def test_primary_table_records_scipy_version():
+    import scipy
+    T = A.primary_tests(A.contrasts(A.canonical_rows(build("lstm_ae", SINGLE, pr_flag), "lstm_ae")))
+    assert T.attrs["scipy"] == scipy.__version__ and "exact" in T.attrs["wilcoxon"]

@@ -68,15 +68,20 @@ def pseudomedian(x):
 
 
 def primary_tests(C, alpha=0.05):
-    """Three primary contrasts. Two different quantities: the two-sided Wilcoxon signed-rank p tests the null of symmetry about ZERO LOCATION
-    (zero pseudomedian), NOT mean = 0; the percentile bootstrap CI estimates the MEAN over machines. Holm over the 3 Wilcoxon p-values.
+    """Three primary contrasts. The two-sided Wilcoxon signed-rank p (scipy, zero_method="wilcox", method="auto": exact for n <= 50, average ranks for ties,
+    zero differences discarded; p = 1 if all differences are 0) tests the null that the contrast is SYMMETRIC ABOUT 0; it is NOT a test of mean = 0. The
+    Hodges-Lehmann `pseudomedian` is a descriptive location estimate (zero pseudomedian alone does not establish the symmetry null); the percentile bootstrap
+    CI estimates the MEAN over machines. Holm (step-down) over the 3 Wilcoxon p-values.
     `supported` = mean AND pseudomedian have the predicted sign, Holm-adjusted p < alpha, and the bootstrap CI of the mean excludes 0 on the predicted side."""
     res = {k: dict(stats.paired_summary(C[k].to_numpy(), seed=0), pseudomedian=pseudomedian(C[k].to_numpy())) for k in PREDICTED}
     adj = stats.holm([res[k]["p"] for k in PREDICTED])
     for k, a in zip(PREDICTED, adj):
         r = res[k]; r["p_holm"] = a; sign = PREDICTED[k]
         r["supported"] = bool(np.sign(r["mean"]) == sign and np.sign(r["pseudomedian"]) == sign and a < alpha and (r["ci_lo"] > 0 if sign > 0 else r["ci_hi"] < 0))
-    return pd.DataFrame(res).T
+    import scipy
+    out = pd.DataFrame(res).T
+    out.attrs.update(scipy=scipy.__version__, wilcoxon="scipy.stats.wilcoxon zero_method=wilcox method=auto (exact, n<=50)", holm="maskaudit.stats.holm")
+    return out
 
 
 def scca_success(canon_lstm, canon_scca, seeds=3, n_boot=5000):
