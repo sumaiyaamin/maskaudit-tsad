@@ -103,3 +103,17 @@ def test_scca_success_rule_thresholds():
     assert r["supported"]
     l, s = mix(0.10, 0.08); r = A.scca_success(l, s)                      # D = 0.02 exactly: CI lower bound == 0.02, not strictly above
     assert not r["cond_i"]
+
+
+def test_pseudomedian_is_hodges_lehmann_and_differs_from_the_mean():
+    assert abs(A.pseudomedian([1, 2, 3]) - 2.0) < 1e-12                       # Walsh averages 1,1.5,2,2,2.5,3 -> median 2
+    skew = [0.01, 0.01, 0.02, 0.02, 0.02, 0.03, 0.03, 0.04, 0.05, 0.60]      # one outlier machine
+    assert A.pseudomedian(skew) < np.mean(skew) - 0.03
+
+
+def test_primary_table_reports_pseudomedian_and_requires_its_sign():
+    C = A.contrasts(A.canonical_rows(build("lstm_ae", SINGLE, pr_flag), "lstm_ae")); T = A.primary_tests(C)
+    assert "pseudomedian" in T and np.allclose(T.loc["matched", "pseudomedian"], 0.05) and T.loc["shifted", "pseudomedian"] < 0
+    # mean positive but pseudomedian negative (one huge outlier machine): must NOT be "supported"
+    C2 = C.copy(); C2["matched"] = [-0.02] * 9 + [0.90]
+    T2 = A.primary_tests(C2); assert T2.loc["matched", "mean"] > 0 > T2.loc["matched", "pseudomedian"] and not T2.loc["matched", "supported"]

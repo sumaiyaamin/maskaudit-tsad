@@ -1,5 +1,5 @@
 # H2 protocol, v1 CANDIDATE (mask-trained models). Separate from PROTOCOL.md, which is unchanged.
-Status: **v1 candidate, revision 3 (after review). NOT frozen.** It becomes binding only when the repository commit that contains it is tagged `protocol-h2-v1`
+Status: **v1 candidate, revision 4 (after review). NOT frozen.** It becomes binding only when the repository commit that contains it is tagged `protocol-h2-v1`
 after the group's explicit approval. No evaluation-machine run (H2 models or re-scored baselines) may start before that tag; the runner refuses
 to start on any commit that does not carry the tag or on a dirty tree. After the tag, changes are made only as dated entries in "Deviations log"
 at the end (append-only); the text above it is not edited. Items marked **[REVIEW]** are analysis decisions written down here for the first time.
@@ -61,12 +61,13 @@ at the end (append-only); the text above it is not edited. Items marked **[REVIE
 - **[REVIEW] Primary contrasts (LSTM-AE, single-mechanism schemes only, scenarios none/mcar30/block30/mnar30):** delta = PR-AUC(actual) - PR-AUC(allobs) per cell, seeds averaged per machine first (a machine/scenario/flag with other than 3 seeds is an error). matched = mean of delta over the 4 diagonal cells; shifted = mean over the 12 off-diagonal cells; matched - shifted.
   mar30 (a mechanism no scheme was trained on) and the event scenarios are reported as separate exploratory tables, not inside "shifted".
 - **Primary hypotheses and tests** (unit = machine, n = 10; one Holm family of exactly these 3 tests, alpha = 0.05):
-  | contrast | H0 | predicted direction (H2) |
-  |---|---|---|
-  | matched | mean delta = 0 | mean delta > 0 (the flag helps when training and test gaps match) |
-  | shifted | mean delta = 0 | mean delta < 0 (the flag hurts under shift) |
-  | matched - shifted | mean difference = 0 | mean difference > 0 |
-  - **The tests are intentionally two-sided** (two-sided Wilcoxon signed-rank against 0, as in the earlier protocol and the primary baseline analysis), although the predictions are directional: this audit must also detect an effect opposite to the prediction, and a one-sided test would hide it. The direction enters the decision rule instead of the test: a contrast is **supported** only if its mean has the predicted sign AND its Holm-adjusted two-sided p < 0.05 AND its percentile-bootstrap 95% CI (5,000 resamples over machines) lies entirely on the predicted side of 0. A significant effect in the opposite direction is reported as contradicting H2. No one-sided p-values are computed. **[REVIEW: confirm two-sided]**
+  | contrast | predicted direction (H2) |
+  |---|---|
+  | matched | positive: the flag helps when training and test gaps match |
+  | shifted | negative: the flag hurts under shift |
+  | matched - shifted | positive |
+  - **Two different quantities, stated separately.** (a) The **Wilcoxon signed-rank test** has the null that the per-machine contrast values are symmetrically distributed about 0, i.e. zero location / **zero pseudomedian** (Hodges-Lehmann estimator = median of the Walsh averages of the 10 values). It is NOT a test of mean = 0; it coincides with a test about the mean only under symmetry. (b) The **percentile bootstrap 95% CI (5,000 resamples over machines)** estimates the **mean** of the contrast over machines. The p-value and the CI therefore answer related but different questions; both are reported, together with the Hodges-Lehmann pseudomedian (`pseudomedian` column of the primary table). Inference concerns the 10 evaluation machines, a seeded sample of the 27 non-debug SMD machines.
+  - **The tests are intentionally two-sided** (two-sided Wilcoxon signed-rank against zero location, as in the earlier protocol and the primary baseline analysis), although the predictions are directional: this audit must also detect an effect opposite to the prediction, and a one-sided test would hide it. The direction enters the decision rule instead of the test: a contrast is **supported** only if (1) its mean AND its pseudomedian have the predicted sign, (2) its Holm-adjusted two-sided Wilcoxon p < 0.05 (Holm over exactly these 3 tests), and (3) its bootstrap 95% CI of the mean lies entirely on the predicted side of 0. A significant effect in the opposite direction is reported as contradicting H2. No one-sided p-values are computed. **[REVIEW: confirm two-sided]**
   - H2 as a whole is "supported" only if all three contrasts are supported; partial support is reported as such.
 - Mixture-trained models: delta per scenario reported as its own table (both models); not part of the matched/shifted contrasts.
 - **[REVIEW] SCCA-AD success rule** (mixture-trained `actual` models, primary cell, per machine after averaging seeds; paired by machine; percentile bootstrap over machines, 5,000 resamples, 95% CI; no multiplicity adjustment because both conditions must hold):

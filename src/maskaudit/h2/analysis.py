@@ -61,14 +61,21 @@ def contrasts(canon_lstm, seeds=3):
     return pd.DataFrame(out).T
 
 
+def pseudomedian(x):
+    """Hodges-Lehmann estimator: median of the Walsh averages (x_i + x_j)/2, i <= j. The location parameter the Wilcoxon signed-rank test is about."""
+    x = np.asarray(x, dtype=float); i, j = np.triu_indices(len(x))
+    return float(np.median((x[i] + x[j]) / 2))
+
+
 def primary_tests(C, alpha=0.05):
-    """Three primary contrasts. Two-sided Wilcoxon signed-rank (vs 0), percentile bootstrap CI of the mean over machines, Holm over the 3.
-    `supported` = mean has the predicted sign AND Holm-adjusted p < alpha AND the bootstrap CI excludes 0 on the predicted side."""
-    res = {k: stats.paired_summary(C[k].to_numpy(), seed=0) for k in PREDICTED}
+    """Three primary contrasts. Two different quantities: the two-sided Wilcoxon signed-rank p tests the null of symmetry about ZERO LOCATION
+    (zero pseudomedian), NOT mean = 0; the percentile bootstrap CI estimates the MEAN over machines. Holm over the 3 Wilcoxon p-values.
+    `supported` = mean AND pseudomedian have the predicted sign, Holm-adjusted p < alpha, and the bootstrap CI of the mean excludes 0 on the predicted side."""
+    res = {k: dict(stats.paired_summary(C[k].to_numpy(), seed=0), pseudomedian=pseudomedian(C[k].to_numpy())) for k in PREDICTED}
     adj = stats.holm([res[k]["p"] for k in PREDICTED])
     for k, a in zip(PREDICTED, adj):
         r = res[k]; r["p_holm"] = a; sign = PREDICTED[k]
-        r["supported"] = bool(np.sign(r["mean"]) == sign and a < alpha and (r["ci_lo"] > 0 if sign > 0 else r["ci_hi"] < 0))
+        r["supported"] = bool(np.sign(r["mean"]) == sign and np.sign(r["pseudomedian"]) == sign and a < alpha and (r["ci_lo"] > 0 if sign > 0 else r["ci_hi"] < 0))
     return pd.DataFrame(res).T
 
 
