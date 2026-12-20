@@ -1,0 +1,101 @@
+import subprocess, sys
+import numpy as np
+import pytest
+
+from maskaudit.h2 import pipeline as P
+
+
+def synth(T_tr=1500, T_te=900, D=5, seed=0):
+    rng = np.random.default_rng(seed)
+    def ar(T):
+        z = np.zeros((T, D)); e = rng.standard_normal((T, D))
+        for t in range(1, T): z[t] = 0.9 * z[t - 1] + e[t]
+        return z
+    tr, te = ar(T_tr), ar(T_te); tr[:, 0] = 3.0                         # constant channel -> dropped
+    y = np.zeros(T_te, int); y[400:430] = 1; te[400:430] += 4.0
+    return tr, te, y
+
+
+def err_fn(x, m):                      # model-free stand-in: squared filled value
+    return (x ** 2).astype(np.float32)
+
+
+def run(prep, y, **kw):
+    return P.evaluate_model(err_fn, prep, "mcar30", "actual", "fake", "machine-x", 0, y=y, L=50, val_stride=5, **kw)
+
+
+def test_fixed_machine_draw_and_debug_machine():
+    assert P.draw_eval_machines() == P.EVAL_MACHINES and len(set(P.EVAL_MACHINES)) == 10
+    assert P.DEBUG_MACHINE not in P.EVAL_MACHINES
+    assert len(P.all_smd_machines()) == 28
+
+
+def test_relation_labels():
+    assert P.relation("mcar30", "mcar") == "matched" and P.relation("mcar30", "mnar") == "shifted"
+    assert P.relation("clean", "none") == "matched" and P.relation("clean", "mcar") == "shifted"
+    assert P.relation("mnar30", "mar") == "shifted" and P.relation("mixture", "mcar") == "mixture"
+
+
+def test_scenario_seed_matches_baseline_formula():
+    import zlib
+    assert P.scenario_seed("mnar", 0.3, 2) == 2 * 1009 + 30 * 31 + zlib.crc32(b"mnar") % 997
+
+
+def test_prepare_uses_training_data_only():
+    tr, te, y = synth()
+    a = P.prepare_machine(tr, te, window=50)
+    te2 = te * 7 + 100                                                   # radically different test data
+    b = P.prepare_machine(tr, te2, window=50)
+    for k in ("keep", "Zfit", "Zval", "Mn_fit", "Mn_val", "init"):
+        assert np.array_equal(a[k], b[k]), k
+    assert not a["keep"][0] and a["n_dropped"] == 1
+    assert len(a["Zfit"]) + 50 + len(a["Zval"]) <= len(tr)               # one-window gap between fit and validation rows
+
+
+def test_scores_never_depend_on_labels_and_thresholds_never_on_test():
+    tr, te, y = synth()
+    prep = P.prepare_machine(tr, te, window=50)
+    r_lab = run(prep, y); r_nolab = run(prep, None)
+    assert "pr_auc" in r_lab[0] and "pr_auc" not in r_nolab[0]           # debug mode computes no metrics
+    non_event = [i for i, r in enumerate(r_lab) if r["test_mech"] not in P.EVENT_SCENARIOS]
+    assert len(non_event) == len(r_nolab)
+    for i, r in zip(non_event, r_nolab):
+        assert r_lab[i]["threshold"] == r["threshold"] and r_lab[i]["score_max"] == r["score_max"]
+    y_shuffled = np.random.default_rng(1).permutation(y)
+    r_shuf = run(prep, y_shuffled, with_events=False)
+    assert [r["threshold"] for r in r_shuf] == [r["threshold"] for r in r_lab if r["test_mech"] not in P.EVENT_SCENARIOS]
+    # thresholds come from validation data only: changing TEST data leaves them identical, changing VALIDATION changes them
+    prep_te = dict(prep, Zte=prep["Zte"] * 3.0)
+    assert [r["threshold"] for r in run(prep_te, y, with_events=False)] == [r["threshold"] for r in r_shuf]
+    prep_va = dict(prep, Zval=prep["Zval"] * 3.0)
+    assert [r["threshold"] for r in run(prep_va, y, with_events=False)] != [r["threshold"] for r in r_shuf]
+
+
+def test_row_grid_and_pre_registered_rules():
+    tr, te, y = synth(); prep = P.prepare_machine(tr, te, window=50)
+    rows = run(prep, y)
+    assert len(rows) == (5 + 2) * 2 * 2 * 2 * 2                          # scenarios x rules x supports x calibrated x thr modes
+    assert {r["window_rule"] for r in rows} == {"window_mean", "last"} and P.RULES[0] == "window_mean"
+    assert {r["thr_mode"] for r in rows} == {"clean", "matched"} and {r["calibrated"] for r in rows} == {True, False}
+    assert {r["support"] for r in rows} == {"observed", "all"}
+    assert all(r["n_scored"] == len(te) - 50 + 1 for r in rows) and all(r["finite"] for r in rows)
+    none = [r for r in rows if r["test_mech"] == "none"]
+    assert all(abs(r["missing"]) < 1e-9 for r in none)
+    assert {r["relation"] for r in rows if r["test_mech"] == "mcar"} == {"matched"}
+    assert {r["relation"] for r in rows if r["test_mech"] == "mar"} == {"shifted"}
+
+
+def test_calibration_masks_are_label_free_fixed_and_cover_0_to_60():
+    tr, te, y = synth(); prep = P.prepare_machine(tr, te, window=50)
+    a = P.calibration_masks(prep["Zval"], prep["Mn_val"], 5); b = P.calibration_masks(prep["Zval"], prep["Mn_val"], 5)
+    assert all(np.array_equal(x, z) for x, z in zip(a, b))
+    rates = [1 - m.mean() for m in a]
+    assert rates[0] == 0 and 0.5 < rates[-1] < 0.7
+
+
+def test_runner_guards():
+    base = [sys.executable, "scripts/run_h2.py"]
+    for args in (["--eval", "--machines", "machine-1-1"], ["--eval", "--debug"], [], ["--eval", "--epochs", "3"],
+                 ["--eval", "--machines", "machine-2-3"]):
+        r = subprocess.run(base + args, capture_output=True, text=True, env={**__import__('os').environ, 'PYTHONPATH': 'src'})
+        assert r.returncode == 2, (args, r.stderr[-300:])
