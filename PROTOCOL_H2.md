@@ -50,9 +50,9 @@ machine-1-1 is used only for debugging and runtime profiling (no metric from it 
 - LSTM-AE is a window-level autoencoder (not causal by design); scoring rules are unchanged (window-mean primary, last-timestep sensitivity).
 - Frozen architecture hyperparameters (not to be tuned on test labels): LSTM hidden 64 / latent 32 / 1 layer; SCCA-AD 32 channels, 4 heads, dilations (1,2,4,8), hide 0.2, gamma 1.
 
-## Fill policy and training masks (v0.5)
+## Fill policy and training masks (v0.6)
 Training and test use one causal fill (last observed value, training-mean start, `fill.causal_ffill`). For clean, mcar30, block30 and mnar30 the training mask is
 drawn per epoch over the whole fit series with the test-scenario generators and split calibration (rate 0.3), then filled with that same function; windows are cut from the
 filled series (100 steps, stride 10) and the model receives the window only. SCCA-AD extra hiding is also series-level. Masks, window order and initial weights are
-independent of the mask flag. The mixture scheme is not yet specified at series level (pending approval). Training-vs-test outage exposure differs for MAR/MNAR on some
+independent of the mask flag. The mixture scheme uses 10 independent tiled passes per epoch (see RUNNER_H2.md: head/full/tail tiles each draw mechanism and rate, only full tiles are scored, fill is the same series-level causal fill). Training-vs-test outage exposure differs for MAR/MNAR on some
 machines (value drift); this is a documented limitation, see RUNNER_H2.md. Baselines are re-scored on the same timestamps 99..T-1 before the final comparison.

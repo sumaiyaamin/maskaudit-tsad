@@ -43,7 +43,13 @@ m_true * (1 + gamma * u), gamma = 1.
 Seeds: mask seed = f(machine, scheme, seed, epoch); hiding seed = f(machine, scheme, seed, epoch); initial weights = f(machine, model, scheme, seed);
 window order = f(machine, model, scheme, seed, epoch). None depends on the mask flag, so actual vs allobs use identical masks, windows and initial
 weights; LSTM-AE and SCCA-AD see identical true masks. Test-mask seeds are unchanged (baseline `scenario_seed`).
-Mixture: NOT implemented (raises NotImplementedError) pending approval of its specification.
+Mixture (approved specification, per window law preserved): each epoch runs L / stride = 10 independent passes with tile offsets 0, 10, ..., 90. In every pass the fit series is
+cut into non-overlapping 100-step tiles (full tiles) plus a head tile (the rows before the offset) and a tail tile (leftover rows). EVERY tile, partial ones included, independently draws a
+mechanism uniform over {MCAR, block, MNAR} and a rate U(0, 0.5); the rate is the target probability (a very short partial tile need not realise it). Block: fresh chain with stationary start per tile
+(no carry-over). MNAR: intercepts solved on that tile's own rows (`fit_mnar_fast`, a vectorised copy of `fit_mnar`, equal to 1e-9) with `apply_mnar`. MCAR: `mcar`. The tile masks are concatenated into one series
+mask (times the native mask) and filled with the same `fill.causal_ffill`; only full tiles are scored and trained on, so each scored window has exactly one mechanism and rate and its fill history comes from earlier tiles.
+Across the 10 passes every stride-10 window start appears exactly once per epoch. Each pass draws its own mask, extra hiding (SCCA-AD) and fill; nothing is shared between passes. Pass seeds depend on machine, seed, epoch and pass only
+(not on model or flag). About 2 s of CPU data preparation per epoch (about 1 min per training).
 
 ### Documented limitation: fit-test exposure to outages (MAR/MNAR)
 Training masks are generated from fit rows only. On four of the ten fixed machines (1-6, 1-7, 2-8, 2-9) the MAR/MNAR test masks contain much longer outages
