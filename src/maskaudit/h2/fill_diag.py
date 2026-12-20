@@ -38,3 +38,37 @@ def fill_difference(Z, M, L=100, context=100, stride=10, init=None):
         early = diff[:, :10].sum() / max(miss[:, :10].sum(), 1)
         out[f"{name}_frac_differing_first10_steps"] = float(early)
     return out
+
+
+def staleness(M):
+    """Series-level time since last observation for every entry (0 if observed; t + 1 if never observed so far). Vectorised."""
+    T, D = M.shape
+    t = np.arange(T)[:, None]
+    last = np.maximum.accumulate(np.where(M > 0, t, -1), axis=0)
+    return (t - last).astype(np.int64)
+
+
+def run_length_stats(M, contexts=(100, 200, 500, 1000), row_frac=0.5):
+    """Label-free outage statistics of a mask (T, D): per-channel missing-run lengths, staleness of missing entries (how far
+    back the last observation is), and row-wise outages (consecutive rows with >= row_frac of channels missing)."""
+    T, D = M.shape
+    miss = M == 0
+    runs = []
+    for j in range(D):
+        v = np.r_[0, miss[:, j].astype(np.int8), 0]
+        d = np.diff(v); s, e = np.where(d == 1)[0], np.where(d == -1)[0]
+        runs.append(e - s)
+    runs = np.concatenate(runs) if runs else np.array([0])
+    st = staleness(M)[miss]
+    out = {"missing_frac": float(miss.mean()), "n_runs": int(len(runs)),
+           "run_median": float(np.median(runs)) if len(runs) else 0.0,
+           "run_p90": float(np.quantile(runs, 0.9)) if len(runs) else 0.0,
+           "run_p99": float(np.quantile(runs, 0.99)) if len(runs) else 0.0,
+           "run_max": int(runs.max()) if len(runs) else 0}
+    for c in contexts:
+        out[f"missing_entries_stale_gt_{c}"] = float((st > c).mean()) if len(st) else 0.0
+    rows = (miss.mean(axis=1) >= row_frac).astype(np.int8)
+    d = np.diff(np.r_[0, rows, 0]); rr = np.where(d == -1)[0] - np.where(d == 1)[0]
+    out["row_outage_max"] = int(rr.max()) if len(rr) else 0
+    out["row_outage_frac_rows"] = float(rows.mean())
+    return out

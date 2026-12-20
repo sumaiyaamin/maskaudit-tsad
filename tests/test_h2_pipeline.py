@@ -112,3 +112,14 @@ def test_fill_difference_diagnostic_and_context_removes_boundary_gap():
     assert r["in_window_frac_differing_first10_steps"] > r["in_window_frac_of_missing_differing"]   # concentrated at window starts
     full = fill_difference(Z, np.ones_like(M), L=50, context=50, stride=5)
     assert full["n_missing_entries"] == 0 and full["in_window_frac_of_missing_differing"] == 0.0
+
+
+def test_run_length_stats_and_staleness():
+    from maskaudit.h2.fill_diag import run_length_stats, staleness
+    M = np.ones((1000, 2), np.float32); M[100:400, 0] = 0; M[500:510, 1] = 0
+    st = staleness(M)
+    assert st[99, 0] == 0 and st[100, 0] == 1 and st[399, 0] == 300 and st[400, 0] == 0
+    r = run_length_stats(M, contexts=(100, 200))
+    assert r["run_max"] == 300 and r["n_runs"] == 2
+    assert abs(r["missing_entries_stale_gt_100"] - 200 / 310) < 1e-9          # 300-run: steps 101..300 are >100 stale
+    assert abs(r["missing_entries_stale_gt_200"] - 100 / 310) < 1e-9
