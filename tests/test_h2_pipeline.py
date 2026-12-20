@@ -143,3 +143,13 @@ def test_drift_stats():
     assert r["longest_outside_stretch"] >= 780 and r["n_channels_stretch_gt_500"] == 1
     same = drift_stats(Zf, rng.standard_normal((3000, 3)))
     assert same["longest_outside_stretch"] < 10 and same["n_channels_outside_gt_5pct"] == 0
+
+
+def test_channel_link_identifies_the_shifted_channel():
+    from maskaudit.h2.fill_diag import channel_link
+    from maskaudit.gaps import generators as g
+    rng = np.random.default_rng(0); Zf = rng.standard_normal((5000, 3)); Zt = rng.standard_normal((6000, 3)); Zt[2000:3500, 1] += 8
+    M = g.apply_mnar(Zt, g.fit_mnar(Zt, 0.3, 2.0), np.random.default_rng(1))
+    r = channel_link(Zf, Zt, M)
+    assert r["out_stretch"][1] >= 1400 and r["out_stretch"][0] < 20 and r["p_stretch_test"][1] > 1000
+    assert r["run_max_test"][1] == r["run_max_test"].max() and r["p_stretch_fit"].max() < 50

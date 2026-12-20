@@ -148,3 +148,31 @@ def drift_stats(Zfit, Zte, lo_q=0.001, hi_q=0.999):
             "frac_test_entries_outside_fit_range": float(out.mean()),
             "n_channels_outside_gt_5pct": int((share > 0.05).sum()),
             "longest_outside_stretch": int(max(longest)), "n_channels_stretch_gt_500": int((np.array(longest) > 500).sum())}
+
+
+def _longest_true_run(v):
+    d = np.diff(np.r_[0, v.astype(np.int8), 0]); s, e = np.where(d == 1)[0], np.where(d == -1)[0]
+    return int((e - s).max()) if len(s) else 0
+
+
+def channel_link(Zfit, Zte, M_test, rate=0.3, beta=2.0, hi=0.99, lo_q=0.001, hi_q=0.999):
+    """Per-channel link between value drift and MNAR outages (DIAGNOSIS ONLY; uses test values, never labels, feeds no training).
+    out_stretch : longest consecutive run of test values outside the channel's own fit [lo_q, hi_q] range
+    p_stretch_*  : longest consecutive run with MNAR missing probability > hi (intercept solved on that series, split calibration)
+    run_max_test : longest realised missing run of the channel in the supplied test mask M_test
+    fit_mad_z    : median |z - median| of the channel in fit (a robust scale; << 1 means spike-like / near-constant in fit)."""
+    from scipy.special import expit
+    from ..gaps import generators as g
+    D = Zte.shape[1]
+    lo, up = np.quantile(Zfit, lo_q, axis=0), np.quantile(Zfit, hi_q, axis=0)
+    out = (Zte < lo[None, :]) | (Zte > up[None, :])
+    pt = expit(g.fit_mnar(Zte, rate, beta)["alphas"][None, :] + beta * Zte)
+    pf = expit(g.fit_mnar(Zfit, rate, beta)["alphas"][None, :] + beta * Zfit)
+    return {"channel": np.arange(D),
+            "max_abs_z_fit": np.abs(Zfit).max(axis=0), "max_abs_z_test": np.abs(Zte).max(axis=0),
+            "fit_mad_z": np.median(np.abs(Zfit - np.median(Zfit, axis=0)), axis=0),
+            "out_share": out.mean(axis=0),
+            "out_stretch": np.array([_longest_true_run(out[:, j]) for j in range(D)]),
+            "p_stretch_test": np.array([_longest_true_run(pt[:, j] > hi) for j in range(D)]),
+            "p_stretch_fit": np.array([_longest_true_run(pf[:, j] > hi) for j in range(D)]),
+            "run_max_test": np.array([_longest_true_run(M_test[:, j] == 0) for j in range(D)])}
