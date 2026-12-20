@@ -100,6 +100,11 @@ class LSTMAE(nn.Module):
         recon = self(x, m)
         return masked_recon_loss(recon, x, m)
 
+    def loss_prepared(self, x_in, m_in, target, weight):
+        """Series-level training: inputs were prepared by the data pipeline (causal fill under m_in); the model sees the L-step
+        window only. Loss = weighted MSE against the true values, weights from the true training mask."""
+        return masked_recon_loss(self(x_in, m_in), target, weight)
+
     @torch.no_grad()
     def squared_error(self, x, m):
         return (self(x, m) - x) ** 2
@@ -207,6 +212,9 @@ class SCCAAD(nn.Module):
         recon = self(x_in[:, context:], m_in[:, context:])
         w = (m * (1.0 + self.gamma * u))[:, context:]   # observed entries; hidden-observed entries upweighted
         return masked_recon_loss(recon, x[:, context:], w)
+
+    def loss_prepared(self, x_in, m_in, target, weight):
+        return masked_recon_loss(self(x_in, m_in), target, weight)
 
     @torch.no_grad()
     def squared_error(self, x, m):

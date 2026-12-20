@@ -1,51 +1,59 @@
 """Training for H2 models (torch). Frozen configuration; NO validation-based or label-based model selection: every model
-trains for exactly TRAIN_CFG['epochs'] epochs and the final weights are used. Validation rows are never trained on."""
+trains for exactly TRAIN_CFG['epochs'] epochs and the final weights are used. Validation rows are never trained on.
+Masks are SERIES-LEVEL (see train_series.py): one mask per epoch over the fit series, filled with the test-time causal fill;
+masks, window order and initial weights are independent of the mask flag, so actual vs allobs differ only in what the model sees."""
 import time
 
 import numpy as np
 import torch
 
-from .models import causal_refill, make_model
-from .train_masks import sample_masks
+from .models import make_model
+from .train_series import SERIES_SCHEMES, batch_seed, digest, init_seed, make_gap_factory, prepare_epoch
 
-TRAIN_CFG = dict(epochs=30, batch=64, lr=1e-3, grad_clip=1.0, window=100, stride=10, context=100)   # frozen (needs approval, not tuned)
+TRAIN_CFG = dict(epochs=30, batch=64, lr=1e-3, grad_clip=1.0, window=100, stride=10)   # frozen (not tuned)
 ARCH = {"lstm_ae": {}, "scca_ad": {}}                                                  # defaults = frozen architecture
 
 
-def run_seed(*parts):
-    import zlib
-    return zlib.crc32("|".join(map(str, parts)).encode()) % (2 ** 31)
+def state_digest(model):
+    import hashlib
+    h = hashlib.sha256()
+    for k, v in model.state_dict().items():
+        h.update(k.encode()); h.update(v.detach().cpu().numpy().tobytes())
+    return h.hexdigest()[:16]
 
 
 def train_model(model_name, prep, machine, seed, *, scheme, flag, cfg=None, device=None, log=print):
     """scheme (training mask scheme) and flag (mask-flag input mode) are KEYWORD-ONLY so they cannot be swapped."""
+    if scheme not in SERIES_SCHEMES:
+        raise NotImplementedError(f"scheme {scheme!r} is not implemented yet (mixture awaits approval); available: {SERIES_SCHEMES}")
     cfg = {**TRAIN_CFG, **(cfg or {})}
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    s = run_seed(machine, model_name, scheme, flag, seed)
-    torch.manual_seed(s); rng = np.random.default_rng(s)
-    Z, Mn = prep["Zfit"], prep["Mn_fit"]                      # FIT rows only
-    L, C, D = cfg["window"], cfg["context"], Z.shape[1]
-    S = C + L                                                # segment = fill context + model window
+    Z = prep["Zfit"]                                          # FIT rows only
+    L, D = cfg["window"], Z.shape[1]
+    torch.manual_seed(init_seed(machine, model_name, scheme, seed))      # flag-independent initialisation
     model = make_model(model_name, D, flag=flag, **ARCH[model_name]).to(device)
+    init_hash = state_digest(model)
     opt = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
-    ends = np.arange(S - 1, len(Z), cfg["stride"]); off = np.arange(S)
-    gen = torch.Generator(device=device).manual_seed(s)
-    hist, t0 = [], time.time()
+    gf = make_gap_factory(prep)
+    hide, gamma = (model.hide_rate, model.gamma) if model_name == "scca_ad" and model.use_hiding else (0.0, 1.0)
+    ends = np.arange(L - 1, len(Z), cfg["stride"]); off = np.arange(L)
+    hist, mask_hashes, t0 = [], [], time.time()
     for ep in range(cfg["epochs"]):
-        model.train(); perm = rng.permutation(len(ends)); tot, n = 0.0, 0
+        E = prepare_epoch(prep, scheme, gf, machine, seed, ep, hide_rate=hide, gamma=gamma)
+        mask_hashes.append(digest(E["m_true"], E["u"]))
+        model.train(); perm = np.random.default_rng(batch_seed(machine, model_name, scheme, seed, ep)).permutation(len(ends))
+        tot, n = 0.0, 0
         for i in range(0, len(perm), cfg["batch"]):
-            idx = ends[perm[i:i + cfg["batch"]], None] - (S - 1) + off[None, :]
-            zw, mn = Z[idx].astype(np.float32), Mn[idx].astype(np.float32)
-            m = sample_masks(scheme, zw, rng) * mn               # training mask (per segment) AND native mask
-            mt_ = torch.from_numpy(m).to(device)
-            # same causal fill as test time: last observed value over the segment (<= C steps of history before the window)
-            x = causal_refill(torch.from_numpy(zw).to(device), mt_)
-            opt.zero_grad(); loss = model.training_loss(x, mt_, gen, context=C)
+            idx = ends[perm[i:i + cfg["batch"]], None] - (L - 1) + off[None, :]
+            tt = lambda a: torch.from_numpy(a[idx].astype(np.float32)).to(device)
+            opt.zero_grad()
+            loss = model.loss_prepared(tt(E["x_in"]), tt(E["m_in"]), tt(E["target"]), tt(E["weight"]))
             loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["grad_clip"]); opt.step()
             tot += loss.detach().item() * len(idx); n += len(idx)
         hist.append(tot / n)
     log(f"  trained {model_name}/{scheme}/{flag} seed{seed}: loss {hist[0]:.4f} -> {hist[-1]:.4f} in {time.time()-t0:.0f}s")
-    return model, dict(loss=hist, train_seconds=time.time() - t0, seed_used=s, device=str(device))
+    return model, dict(loss=hist, train_seconds=time.time() - t0, init_hash=init_hash, mask_hashes=mask_hashes,
+                       device=str(device))
 
 
 def make_err_fn(model, device=None):

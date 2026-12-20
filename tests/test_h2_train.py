@@ -7,53 +7,71 @@ from maskaudit.h2 import pipeline as P  # noqa: E402
 from maskaudit.h2.train import make_err_fn, train_model  # noqa: E402
 from test_h2_pipeline import synth  # noqa: E402
 
+CFG = dict(epochs=2, window=50, stride=20)
 
-@pytest.mark.parametrize("name,scheme,flag", [("lstm_ae", "mnar30", "actual"), ("scca_ad", "mixture", "allobs")])
-def test_train_and_evaluate_end_to_end_small(name, scheme, flag):
-    tr, te, y = synth(); prep = P.prepare_machine(tr, te, window=50)
-    model, info = train_model(name, prep, "machine-x", 0, scheme=scheme, flag=flag,
-                              cfg=dict(epochs=2, window=50, context=50, stride=20), device="cpu", log=lambda *_: None)
-    assert len(info["loss"]) == 2 and all(np.isfinite(info["loss"]))
-    rows = P.evaluate_model(make_err_fn(model), prep, scheme, flag, name, "machine-x", 0, y=y, L=50, val_stride=10, batch=64)
+
+def _train(name, prep, scheme, flag, seed=0, cfg=CFG, machine="m"):
+    return train_model(name, prep, machine, seed, scheme=scheme, flag=flag, cfg=cfg, device="cpu", log=lambda *_: None)
+
+
+@pytest.fixture(scope="module")
+def prep():
+    tr, te, y = synth(); return P.prepare_machine(tr, te, window=50), y
+
+
+@pytest.mark.parametrize("name,scheme,flag", [("lstm_ae", "mnar30", "actual"), ("scca_ad", "mcar30", "allobs"),
+                                              ("scca_ad", "block30", "actual"), ("lstm_ae", "clean", "allobs")])
+def test_train_and_evaluate_end_to_end_small(prep, name, scheme, flag):
+    pr, y = prep
+    model, info = _train(name, pr, scheme, flag)
+    assert len(info["loss"]) == 2 and all(np.isfinite(info["loss"])) and model.flag == flag
+    rows = P.evaluate_model(make_err_fn(model), pr, scheme, flag, name, "machine-x", 0, y=y, L=50, val_stride=10, batch=64)
     assert len(rows) == 112 and all(r["finite"] for r in rows) and all(0 <= r["pr_auc"] <= 1 for r in rows)
 
 
-CFG = dict(epochs=1, window=50, context=50, stride=20)
-
-
-def _train(prep, **kw):
-    return train_model("lstm_ae", prep, "m", 0, cfg=CFG, device="cpu", log=lambda *_: None, **kw)
-
-
-def test_scheme_and_flag_cannot_be_swapped_regression():
+def test_scheme_and_flag_cannot_be_swapped_regression(prep):
     """Regression: train_model("lstm_ae", "mixture", "actual", ...) once passed the scheme as the model flag."""
-    tr, te, y = synth(); prep = P.prepare_machine(tr, te, window=50)
-    with pytest.raises(TypeError):                         # positional scheme/flag is no longer possible
-        train_model("lstm_ae", prep, "m", 0, "mixture", "actual")
-    model, _ = _train(prep, scheme="mixture", flag="actual")      # the exact call from the failing test, now by keyword
-    assert model.flag == "actual"
-    model2, _ = _train(prep, scheme="clean", flag="allobs")
-    assert model2.flag == "allobs"
-    with pytest.raises(ValueError):                         # a scheme name given as the flag is rejected by the model
-        _train(prep, scheme="actual", flag="mixture")
+    pr, _ = prep
+    with pytest.raises(TypeError):
+        train_model("lstm_ae", pr, "m", 0, "mcar30", "actual")
+    assert _train("lstm_ae", pr, "mcar30", "actual")[0].flag == "actual"
+    with pytest.raises(ValueError):
+        _train("lstm_ae", pr, "actual", "mcar30")                     # a flag name given as the scheme is rejected
+    with pytest.raises(NotImplementedError):
+        _train("lstm_ae", pr, "mixture", "actual")                    # mixture awaits approval
 
 
-def test_training_is_reproducible_and_uses_fit_rows_only():
-    tr, te, y = synth(); prep = P.prepare_machine(tr, te, window=50)
-    a = _train(prep, scheme="mixture", flag="actual")[1]["loss"]
-    b = _train(prep, scheme="mixture", flag="actual")[1]["loss"]
-    assert a == b
-    prep2 = dict(prep, Zval=prep["Zval"] * 9, Zte=prep["Zte"] * 9)       # changing val/test rows must not change training
-    assert a == _train(prep2, scheme="mixture", flag="actual")[1]["loss"]
+@pytest.mark.parametrize("name", ["lstm_ae", "scca_ad"])
+def test_actual_and_allobs_share_masks_and_initial_weights(prep, name):
+    pr, _ = prep
+    _, a = _train(name, pr, "mnar30", "actual"); _, b = _train(name, pr, "mnar30", "allobs")
+    assert a["init_hash"] == b["init_hash"] and a["mask_hashes"] == b["mask_hashes"]        # flag-independent
+    assert a["loss"] != b["loss"]                                                          # but they train differently
+    _, c = _train(name, pr, "mnar30", "actual", seed=1)
+    assert c["init_hash"] != a["init_hash"] and c["mask_hashes"] != a["mask_hashes"]        # seeds stay independent
+    assert len(set(a["mask_hashes"])) == len(a["mask_hashes"])                              # epochs draw different masks
 
 
-def test_context_steps_are_not_scored_or_hidden():
-    from maskaudit.h2.models import SCCAAD, LSTMAE
-    torch.manual_seed(0); B, C, L, D = 3, 10, 20, 4
-    x = torch.randn(B, C + L, D); m = (torch.rand(B, C + L, D) > 0.3).float()
-    for model in (SCCAAD(D, channels=16, heads=2, dilations=(1, 2)), LSTMAE(D, hidden=8, latent=4)):
-        l1 = model.training_loss(x, m, torch.Generator().manual_seed(1), context=C)
-        assert torch.isfinite(l1)
-    scca = SCCAAD(D, channels=16, heads=2, dilations=(1, 2), hide_rate=0.5)
-    _, _, u = scca.hide_extra(x, m, torch.Generator().manual_seed(0), protect=C)
-    assert u[:, :C].abs().sum() == 0 and u[:, C:].sum() > 0
+def test_true_masks_are_identical_across_models(prep):
+    """LSTM-AE and SCCA-AD see the same TRUE training masks (SCCA-AD's extra hiding is a separate draw on top)."""
+    from maskaudit.h2 import train_series as T
+    pr, _ = prep; gf = T.make_gap_factory(pr)
+    assert T.digest(T.prepare_epoch(pr, "block30", gf, "m", 0, 0)["m_true"]) == \
+        T.digest(T.prepare_epoch(pr, "block30", gf, "m", 0, 0, hide_rate=0.2)["m_true"])
+
+
+def test_training_is_reproducible_and_uses_fit_rows_only(prep):
+    pr, _ = prep
+    a = _train("lstm_ae", pr, "mcar30", "actual")[1]["loss"]
+    assert a == _train("lstm_ae", pr, "mcar30", "actual")[1]["loss"]
+    pr2 = dict(pr, Zval=pr["Zval"] * 9, Zte=pr["Zte"] * 9)           # changing val/test rows must not change training
+    assert a == _train("lstm_ae", pr2, "mcar30", "actual")[1]["loss"]
+
+
+def test_loss_prepared_matches_masked_loss():
+    from maskaudit.h2.models import LSTMAE, SCCAAD, masked_recon_loss
+    torch.manual_seed(0); B, L, D = 3, 20, 4
+    x = torch.randn(B, L, D); m = (torch.rand(B, L, D) > 0.3).float(); w = m * 2
+    for model in (LSTMAE(D, hidden=8, latent=4), SCCAAD(D, channels=16, heads=2, dilations=(1, 2))):
+        model.eval()
+        assert torch.isclose(model.loss_prepared(x, m, x, w), masked_recon_loss(model(x, m), x, w))
