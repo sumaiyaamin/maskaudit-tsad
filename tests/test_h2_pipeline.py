@@ -134,3 +134,12 @@ def test_window_exposure():
     assert abs(r["frac_windows_any_channel_fully_missing"] - exp) < 1e-9 and r["frac_windows_half_channels_fully_missing"] == 0.0
     assert 0 < r["frac_missing_entries_last_obs_before_window"] <= 1
     assert window_exposure(np.ones((600, 3)))["frac_windows_any_channel_fully_missing"] == 0.0
+
+
+def test_drift_stats():
+    from maskaudit.h2.fill_diag import drift_stats
+    rng = np.random.default_rng(0); Zf = rng.standard_normal((5000, 3)); Zt = rng.standard_normal((3000, 3)); Zt[1000:1800, 1] += 8
+    r = drift_stats(Zf, Zt)
+    assert r["longest_outside_stretch"] >= 780 and r["n_channels_stretch_gt_500"] == 1
+    same = drift_stats(Zf, rng.standard_normal((3000, 3)))
+    assert same["longest_outside_stretch"] < 10 and same["n_channels_outside_gt_5pct"] == 0

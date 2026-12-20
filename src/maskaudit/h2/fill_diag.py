@@ -131,3 +131,20 @@ def window_exposure(M, L=100, stride=10):
             "frac_windows_half_channels_fully_missing": float((full_missing.mean(axis=1) >= 0.5).mean()),
             "frac_missing_entries_last_obs_before_window": float(before.sum() / max(miss.sum(), 1)),
             "frac_missing_entries_stale_gt_500": float((miss & (stale > 500)).sum() / max(miss.sum(), 1))}
+
+
+def drift_stats(Zfit, Zte, lo_q=0.001, hi_q=0.999):
+    """DIAGNOSIS ONLY (uses test VALUES, never labels, never feeds training): how far test values leave the range seen in fit.
+    Per channel: share of test entries outside the fit [lo_q, hi_q] quantile range, and the longest consecutive stretch outside it."""
+    lo, hi = np.quantile(Zfit, lo_q, axis=0), np.quantile(Zfit, hi_q, axis=0)
+    out = (Zte < lo[None, :]) | (Zte > hi[None, :])
+    longest = []
+    for j in range(Zte.shape[1]):
+        v = np.r_[0, out[:, j].astype(np.int8), 0]; d = np.diff(v)
+        s, e = np.where(d == 1)[0], np.where(d == -1)[0]
+        longest.append(int((e - s).max()) if len(s) else 0)
+    share = out.mean(axis=0)
+    return {"max_abs_z_fit": float(np.abs(Zfit).max()), "max_abs_z_test": float(np.abs(Zte).max()),
+            "frac_test_entries_outside_fit_range": float(out.mean()),
+            "n_channels_outside_gt_5pct": int((share > 0.05).sum()),
+            "longest_outside_stretch": int(max(longest)), "n_channels_stretch_gt_500": int((np.array(longest) > 500).sum())}
