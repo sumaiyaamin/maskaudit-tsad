@@ -49,3 +49,6 @@ machine-1-1 is used only for debugging and runtime profiling (no metric from it 
   Channel-specific, no future mask information, exactly 0 under allobs. lambda = 1 (fixed), eps = 0.01. SCCA-AD output at t depends only on steps <= t.
 - LSTM-AE is a window-level autoencoder (not causal by design); scoring rules are unchanged (window-mean primary, last-timestep sensitivity).
 - Frozen architecture hyperparameters (not to be tuned on test labels): LSTM hidden 64 / latent 32 / 1 layer; SCCA-AD 32 channels, 4 heads, dilations (1,2,4,8), hide 0.2, gamma 1.
+
+## Fill policy (v0.4)
+Training and test use one causal fill: last observed value, training-mean start. Test fills the whole series then windows; training fills a 200-step segment (100 context + 100 scored steps) and scores the last 100. Context steps are never hidden or scored. See RUNNER_H2.md "Fill policy" for the quantified boundary difference. Baselines are re-scored on the same timestamps 99..T-1 before the final comparison.

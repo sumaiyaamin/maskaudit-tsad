@@ -24,8 +24,26 @@ Output: `results/h2/<model>/<machine>__<scheme>__<flag>__s<seed>.csv` + `.json` 
 ## Deviations / decisions for review
 1. Test scoring uses stride-1 windows, so the first L-1 = 99 test points are not scored. Metrics use the remaining points (labels aligned to window ends). Baseline comparisons must be re-run on the same points; not yet done.
 2. Value input only "filled"; no oracle "true" cells for H2.
-3. Training fill is in-window (windows are masked independently); test fill is series-level. Boundary effect documented in PROTOCOL_H2.md.
+3. Fill policy (revised, see "Fill policy" below): training now uses the same series-level-style causal fill as test, via C = 100 steps of fill context.
 4. Training config (epochs, lr, batch, clip) is new and frozen here, not in the earlier protocol text.
 5. matched = train scheme equals test mechanism (clean-none, mcar30-mcar, block30-block, mnar30-mnar). mar30 has no matched scheme, and `mixture` is labelled separately.
-6. PCA/IForest calibrated baselines (protocol: "same calibration") are not in this runner; the numpy pipeline can score them via `err_fn`, as a follow-up.
+6. PCA/IForest calibrated baselines: committed to run through this same pipeline before the final comparison (see "Baseline comparability").
 7. Event masks use test labels by definition (stress test), never for any model fit.
+
+## Fill policy (revised after review)
+Test time: the whole test series is forward-filled causally under the scenario mask (training-mean start), then windowed.
+Earlier training: each window was masked and refilled independently using ONLY its own 100 steps (0 where a channel had no earlier observation in the window).
+They differ only for a missing entry whose channel has no observation earlier in the window but does have one before the window: test uses that older value, training used 0.
+Synthetic AR(1) check (rho 0.95, L = 100; real-data numbers come from `scripts/diagnose_fill.py`, label-free, to be run on Colab):
+| mask | missing entries differing | all entries differing | mean abs difference | missing entries in first 10 steps differing |
+|---|---|---|---|---|
+| MCAR 30% | 1.4% | 0.4% | 0.80 sd | 14% |
+| MCAR 50% | 2.0% | 1.0% | 0.80 sd | 20% |
+| block 30% | 9.8% | 2.9% | 0.79 sd | 65% |
+| block 50% | 10.0% | 5.0% | 0.80 sd | 65% |
+So the mismatch is small overall but concentrated at window starts, and larger for block gaps (long runs), exactly where H2 is tested.
+Revision: training samples a segment of C + L = 200 steps (C = 100 context), masks it, fills causally over the segment, and the model sees and is scored on the last L = 100 steps only (context never hidden or scored). In the same synthetic check this removes the difference entirely (0 differing entries), because it would take a channel missing for more than 100 consecutive steps. Training masks (mixture rate, MNAR intercepts) are therefore drawn per 200-step segment instead of per 100-step window; the rate within the scored window is unchanged in expectation.
+Remaining, documented differences: tsl and the cumulative attention bias are window-local (approved); a channel missing for more than C steps before a window still starts from 0 during training but from the older value at test.
+
+## Baseline comparability
+All models enter through `evaluate_model`, which scores `window_ends(T, L, 1)`, i.e. test timestamps 99..T-1. PCA and Isolation Forest will be scored through the same function (adapter `err_fn`: PCA per-entry squared error, Isolation Forest row score broadcast over channels and supported on all entries only), with the same calibrators, clean/matched thresholds and the same labels y[99:]. The primary baseline CSVs (all timestamps) are not re-sliced or edited; re-scored baselines go to a new folder, e.g. `results/h2/baselines_rescored/`, and the final H2 comparison uses only those. This is not yet implemented and does not block the machine-1-1 debug run.
