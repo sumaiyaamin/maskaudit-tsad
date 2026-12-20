@@ -14,7 +14,7 @@ machine-1-1: `--debug` only; labels are not loaded into the evaluation, no metri
 `--eval` refuses machine-1-1 and any machine outside the fixed 10 (assertion that the seeded draw still equals the protocol list).
 
 ## Per trained model (model, scheme, flag, seed)
-1. Train on fit windows; per-window training masks from the scheme (clean, mcar30, block30, mnar30, mixture) times the native mask. Input values are refilled in-window (documented); loss on observed entries under the true mask.
+1. Train on fit windows cut from SERIES-LEVEL training masks (clean, mcar30, block30, mnar30: one mask per epoch over the fit series; mixture: tiled passes), times the native mask, filled with the same causal fill as at test time (see "Fill policy and training masks"); loss on observed entries under the true mask.
 2. Calibrators (one per window rule x support): normal validation windows under 5 fixed label-free masks (MCAR/block alternating, rates 0, 15, 30, 45, 60%, seeded by machine, identical for every model and flag); coverage = observed share under the TRUE mask over the scored span; 5 equal-count bins, median/IQR.
 3. Thresholds (0.99 quantile of normal validation scores): `clean` = validation with native gaps only (frozen); `matched` = validation masked with the test scenario's mechanism and rate (events: MCAR at the test mask's overall rate), same seeds as the baselines. Both are computed for raw and for calibrated scores.
 4. Test scenarios: none, mcar30, block30, mar30, mnar30, plus event_leak and event_mild (test-only). Test masks use the baselines' seed formula. Test input = series-level causal fill under the scenario mask.
