@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from .models import make_model
-from .train_series import SERIES_SCHEMES, batch_seed, digest, init_seed, make_gap_factory, prepare_epoch
+from .train_series import batch_seed, check_scheme, digest, init_seed, make_gap_factory, prepare_epoch
 
 TRAIN_CFG = dict(epochs=30, batch=64, lr=1e-3, grad_clip=1.0, window=100, stride=10)   # frozen (not tuned)
 ARCH = {"lstm_ae": {}, "scca_ad": {}}                                                  # defaults = frozen architecture
@@ -24,8 +24,7 @@ def state_digest(model):
 
 def train_model(model_name, prep, machine, seed, *, scheme, flag, cfg=None, device=None, log=print):
     """scheme (training mask scheme) and flag (mask-flag input mode) are KEYWORD-ONLY so they cannot be swapped."""
-    if scheme not in SERIES_SCHEMES:
-        raise NotImplementedError(f"scheme {scheme!r} is not implemented yet (mixture awaits approval); available: {SERIES_SCHEMES}")
+    check_scheme(scheme)        # ValueError for an unknown name, NotImplementedError for mixture (recognised, not implemented)
     cfg = {**TRAIN_CFG, **(cfg or {})}
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     Z = prep["Zfit"]                                          # FIT rows only

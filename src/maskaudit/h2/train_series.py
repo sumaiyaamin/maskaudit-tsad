@@ -16,6 +16,15 @@ from ..run import GapFactory
 
 SCHEME_TO_MECH = {"mcar30": "mcar", "block30": "block", "mnar30": "mnar"}
 SERIES_SCHEMES = ("clean",) + tuple(SCHEME_TO_MECH)
+KNOWN_SCHEMES = SERIES_SCHEMES + ("mixture",)     # mixture is a recognised scheme whose series-level form is not implemented yet
+
+
+def check_scheme(scheme):
+    """Unknown name -> ValueError; recognised but not yet implemented (mixture) -> NotImplementedError."""
+    if scheme not in KNOWN_SCHEMES:
+        raise ValueError(f"unknown training scheme {scheme!r}; known: {KNOWN_SCHEMES}")
+    if scheme not in SERIES_SCHEMES:
+        raise NotImplementedError(f"scheme {scheme!r} is recognised but not implemented yet (awaits approval); available: {SERIES_SCHEMES}")
 TRAIN_RATE = 0.30
 
 
@@ -44,8 +53,7 @@ def draw_series_mask(scheme, gf, Zfit, Mn_fit, rng):
     """TRUE mask over the fit series for one epoch: synthetic mask AND native mask (1 = observed)."""
     if scheme == "clean":
         return Mn_fit.astype(np.float32).copy()
-    if scheme not in SCHEME_TO_MECH:
-        raise NotImplementedError(f"scheme {scheme!r}: only {SERIES_SCHEMES} are implemented (mixture awaits approval)")
+    check_scheme(scheme)
     return gf.make(SCHEME_TO_MECH[scheme], Zfit, TRAIN_RATE, rng) * Mn_fit
 
 

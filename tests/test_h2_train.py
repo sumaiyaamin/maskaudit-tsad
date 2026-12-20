@@ -36,9 +36,15 @@ def test_scheme_and_flag_cannot_be_swapped_regression(prep):
         train_model("lstm_ae", pr, "m", 0, "mcar30", "actual")
     assert _train("lstm_ae", pr, "mcar30", "actual")[0].flag == "actual"
     with pytest.raises(ValueError):
-        _train("lstm_ae", pr, "actual", "mcar30")                     # a flag name given as the scheme is rejected
+        _train("lstm_ae", pr, "actual", "mcar30")                     # a flag name given as the scheme: unknown scheme
+    with pytest.raises(ValueError):
+        _train("lstm_ae", pr, "bogus", "actual")                      # any unknown scheme
+    with pytest.raises(ValueError):
+        _train("lstm_ae", pr, "mcar30", "mixture")                    # a scheme name given as the flag: rejected by the model
     with pytest.raises(NotImplementedError):
-        _train("lstm_ae", pr, "mixture", "actual")                    # mixture awaits approval
+        _train("lstm_ae", pr, "mixture", "actual")                    # recognised but not implemented yet
+    with pytest.raises(NotImplementedError):
+        _train("scca_ad", pr, "mixture", "allobs")
 
 
 @pytest.mark.parametrize("name", ["lstm_ae", "scca_ad"])
