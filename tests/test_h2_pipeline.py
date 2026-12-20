@@ -99,3 +99,16 @@ def test_runner_guards():
                  ["--eval", "--machines", "machine-2-3"]):
         r = subprocess.run(base + args, capture_output=True, text=True, env={**__import__('os').environ, 'PYTHONPATH': 'src'})
         assert r.returncode == 2, (args, r.stderr[-300:])
+
+
+def test_fill_difference_diagnostic_and_context_removes_boundary_gap():
+    from maskaudit.h2.fill_diag import fill_difference
+    from maskaudit.gaps import generators as g
+    tr, te, y = synth(T_te=3000); prep = P.prepare_machine(tr, te, window=50)
+    Z = prep["Zte"]
+    M = g.block(len(Z), Z.shape[1], 0.5, np.random.default_rng(0), 10)
+    r = fill_difference(Z, M, L=50, context=50, stride=5)
+    assert r["in_window_frac_of_missing_differing"] > r["with_context_frac_of_missing_differing"] >= 0
+    assert r["in_window_frac_differing_first10_steps"] > r["in_window_frac_of_missing_differing"]   # concentrated at window starts
+    full = fill_difference(Z, np.ones_like(M), L=50, context=50, stride=5)
+    assert full["n_missing_entries"] == 0 and full["in_window_frac_of_missing_differing"] == 0.0
