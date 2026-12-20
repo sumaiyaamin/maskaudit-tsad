@@ -108,3 +108,26 @@ def channel_missing_fractions(M):
     f = 1.0 - M.mean(axis=0)
     return {"max_channel_missing_frac": float(f.max()), "n_channels_missing_ge_0.95": int((f >= 0.95).sum()),
             "n_channels_fully_missing": int((f >= 1.0).sum()), "n_channels": int(len(f))}
+
+
+def window_exposure(M, L=100, stride=10):
+    """What a model is actually exposed to, window by window (windows of L steps at `stride`), for a mask M (T, D):
+    share of windows with at least one channel completely missing; with >= 50% of channels completely missing;
+    share of missing entries whose last observation lies BEFORE the window (fill must reach back beyond the window);
+    and share whose last observation is more than 500 steps back."""
+    T, D = M.shape
+    ends = np.arange(L - 1, T, stride)
+    c = np.cumsum(np.vstack([np.zeros((1, D)), (M > 0)]), axis=0)          # observed count prefix sums
+    n_obs = c[ends + 1] - c[ends + 1 - L]                                   # (N, D) observed per channel per window
+    full_missing = (n_obs == 0)
+    st = staleness(M)
+    pos_in_window = np.arange(L)[None, :, None]
+    widx = ends[:, None] - (L - 1) + np.arange(L)[None, :]
+    miss = M[widx] == 0
+    stale = st[widx]
+    before = miss & (stale > pos_in_window)                                 # last observation earlier than the window start
+    return {"windows": int(len(ends)),
+            "frac_windows_any_channel_fully_missing": float(full_missing.any(axis=1).mean()),
+            "frac_windows_half_channels_fully_missing": float((full_missing.mean(axis=1) >= 0.5).mean()),
+            "frac_missing_entries_last_obs_before_window": float(before.sum() / max(miss.sum(), 1)),
+            "frac_missing_entries_stale_gt_500": float((miss & (stale > 500)).sum() / max(miss.sum(), 1))}

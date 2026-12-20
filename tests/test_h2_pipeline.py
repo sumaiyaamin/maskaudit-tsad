@@ -123,3 +123,14 @@ def test_run_length_stats_and_staleness():
     assert r["run_max"] == 300 and r["n_runs"] == 2
     assert abs(r["missing_entries_stale_gt_100"] - 200 / 310) < 1e-9          # 300-run: steps 101..300 are >100 stale
     assert abs(r["missing_entries_stale_gt_200"] - 100 / 310) < 1e-9
+
+
+def test_window_exposure():
+    from maskaudit.h2.fill_diag import window_exposure
+    M = np.ones((600, 3), np.float32); M[100:400, 0] = 0
+    r = window_exposure(M, L=100, stride=50)
+    ends = np.arange(99, 600, 50)
+    exp = np.mean([(M[e - 99:e + 1, 0] == 0).all() for e in ends])
+    assert abs(r["frac_windows_any_channel_fully_missing"] - exp) < 1e-9 and r["frac_windows_half_channels_fully_missing"] == 0.0
+    assert 0 < r["frac_missing_entries_last_obs_before_window"] <= 1
+    assert window_exposure(np.ones((600, 3)))["frac_windows_any_channel_fully_missing"] == 0.0
