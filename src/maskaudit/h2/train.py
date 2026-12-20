@@ -8,7 +8,8 @@ import numpy as np
 import torch
 
 from .models import make_model
-from .train_series import batch_seed, check_scheme, digest, init_seed, make_gap_factory, prepare_epoch
+from .train_series import (batch_seed, check_scheme, digest, init_seed, make_gap_factory, prepare_epoch,
+                           prepare_epoch_mixture)
 
 TRAIN_CFG = dict(epochs=30, batch=64, lr=1e-3, grad_clip=1.0, window=100, stride=10)   # frozen (not tuned)
 ARCH = {"lstm_ae": {}, "scca_ad": {}}                                                  # defaults = frozen architecture
@@ -38,17 +39,23 @@ def train_model(model_name, prep, machine, seed, *, scheme, flag, cfg=None, devi
     ends = np.arange(L - 1, len(Z), cfg["stride"]); off = np.arange(L)
     hist, mask_hashes, t0 = [], [], time.time()
     for ep in range(cfg["epochs"]):
-        E = prepare_epoch(prep, scheme, gf, machine, seed, ep, hide_rate=hide, gamma=gamma)
-        mask_hashes.append(digest(E["m_true"], E["u"]))
-        model.train(); perm = np.random.default_rng(batch_seed(machine, model_name, scheme, seed, ep)).permutation(len(ends))
+        if scheme == "mixture":     # windows of L // stride independent passes (tiles); each pass has its own mask and causal fill
+            W = prepare_epoch_mixture(prep, machine, seed, ep, L=L, stride=cfg["stride"], hide_rate=hide, gamma=gamma)
+            n_win = len(W["x_in"]); mask_hashes.append(W["digest"])
+            tens = lambda name, sel: torch.from_numpy(W[name][sel]).to(device)
+        else:                       # one series-level mask over the fit series; windows (stride) cut from the filled series
+            E = prepare_epoch(prep, scheme, gf, machine, seed, ep, hide_rate=hide, gamma=gamma)
+            mask_hashes.append(digest(E["m_true"], E["u"]))
+            n_win = len(ends)
+            tens = lambda name, sel: torch.from_numpy(E[name][ends[sel, None] - (L - 1) + off[None, :]].astype(np.float32)).to(device)
+        model.train(); perm = np.random.default_rng(batch_seed(machine, model_name, scheme, seed, ep)).permutation(n_win)
         tot, n = 0.0, 0
         for i in range(0, len(perm), cfg["batch"]):
-            idx = ends[perm[i:i + cfg["batch"]], None] - (L - 1) + off[None, :]
-            tt = lambda a: torch.from_numpy(a[idx].astype(np.float32)).to(device)
+            sel = perm[i:i + cfg["batch"]]
             opt.zero_grad()
-            loss = model.loss_prepared(tt(E["x_in"]), tt(E["m_in"]), tt(E["target"]), tt(E["weight"]))
+            loss = model.loss_prepared(tens("x_in", sel), tens("m_in", sel), tens("target", sel), tens("weight", sel))
             loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["grad_clip"]); opt.step()
-            tot += loss.detach().item() * len(idx); n += len(idx)
+            tot += loss.detach().item() * len(sel); n += len(sel)
         hist.append(tot / n)
     log(f"  trained {model_name}/{scheme}/{flag} seed{seed}: loss {hist[0]:.4f} -> {hist[-1]:.4f} in {time.time()-t0:.0f}s")
     return model, dict(loss=hist, train_seconds=time.time() - t0, init_hash=init_hash, mask_hashes=mask_hashes,
