@@ -52,7 +52,7 @@ for m in machines:
                     if f.exists():
                         print("skip (exists)", f); continue
                     cfg = {"epochs": a.epochs} if a.epochs else None
-                    model, info = train_model(model_name, flag, scheme, prep, m, seed, cfg)
+                    model, info = train_model(model_name, prep, m, seed, scheme=scheme, flag=flag, cfg=cfg)
                     t0 = time.time()
                     rows = P.evaluate_model(make_err_fn(model), prep, scheme, flag, model_name, m, seed, y=labels)
                     info.update(score_seconds=time.time() - t0, n_rows=len(rows), config={**TRAIN_CFG, **(cfg or {})},

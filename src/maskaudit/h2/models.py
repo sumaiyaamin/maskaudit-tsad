@@ -92,8 +92,11 @@ class LSTMAE(nn.Module):
         dec, _ = self.decoder(d_in)
         return self.out(dec)
 
-    def training_loss(self, x, m, gen=None):
-        """Reconstruct the observed entries (true mask) of the filled input. ``gen`` unused (API parity)."""
+    def training_loss(self, x, m, gen=None, context=0):
+        """Reconstruct the observed entries (true mask) of the filled input. ``gen`` unused (API parity).
+        ``context`` = number of leading steps that are fill-context only (already filled by the caller): the model sees
+        and is scored on x[:, context:] only."""
+        x, m = x[:, context:], m[:, context:]
         recon = self(x, m)
         return masked_recon_loss(recon, x, m)
 
@@ -185,21 +188,25 @@ class SCCAAD(nn.Module):
         out = self.head(torch.cat([h, ctx], dim=-1)).squeeze(-1)         # (B, L, D)
         return out
 
-    def hide_extra(self, x, m, gen=None):
+    def hide_extra(self, x, m, gen=None, protect=0):
         """Training-time extra hiding of ``hide_rate`` of the observed entries. Returns (x_in, m_in, u) with u = 1 on
         newly hidden entries. Hidden values are replaced by the in-window causal last observation (0 if none)."""
         if not self.use_hiding or self.hide_rate <= 0:
             return x, m, torch.zeros_like(m)
         r = torch.rand(m.shape, device=m.device, generator=gen)
         u = ((r < self.hide_rate) & (m > 0)).to(m.dtype)
+        if protect:
+            u = torch.cat([torch.zeros_like(u[:, :protect]), u[:, protect:]], dim=1)   # context steps are never hidden
         m_in = m * (1.0 - u)
         return causal_refill(x, m_in), m_in, u
 
-    def training_loss(self, x, m, gen=None):
-        x_in, m_in, u = self.hide_extra(x, m, gen)
-        recon = self(x_in, m_in)
-        w = m * (1.0 + self.gamma * u)       # observed entries; hidden-observed entries upweighted
-        return masked_recon_loss(recon, x, w)
+    def training_loss(self, x, m, gen=None, context=0):
+        """x, m: (B, context + L, D). The first ``context`` steps only provide fill history (never hidden, never scored);
+        extra hiding and refill act on the whole segment, and the model sees/scores the last L steps."""
+        x_in, m_in, u = self.hide_extra(x, m, gen, protect=context)
+        recon = self(x_in[:, context:], m_in[:, context:])
+        w = (m * (1.0 + self.gamma * u))[:, context:]   # observed entries; hidden-observed entries upweighted
+        return masked_recon_loss(recon, x[:, context:], w)
 
     @torch.no_grad()
     def squared_error(self, x, m):
