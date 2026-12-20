@@ -41,10 +41,8 @@ def test_scheme_and_flag_cannot_be_swapped_regression(prep):
         _train("lstm_ae", pr, "bogus", "actual")                      # any unknown scheme
     with pytest.raises(ValueError):
         _train("lstm_ae", pr, "mcar30", "mixture")                    # a scheme name given as the flag: rejected by the model
-    with pytest.raises(NotImplementedError):
-        _train("lstm_ae", pr, "mixture", "actual")                    # recognised but not implemented yet
-    with pytest.raises(NotImplementedError):
-        _train("scca_ad", pr, "mixture", "allobs")
+    mcfg = dict(epochs=1, window=50, stride=25)
+    assert _train("lstm_ae", pr, "mixture", "actual", cfg=mcfg)[0].flag == "actual"      # mixture is implemented (tiled passes)
 
 
 @pytest.mark.parametrize("name", ["lstm_ae", "scca_ad"])
@@ -81,3 +79,14 @@ def test_loss_prepared_matches_masked_loss():
     for model in (LSTMAE(D, hidden=8, latent=4), SCCAAD(D, channels=16, heads=2, dilations=(1, 2))):
         model.eval()
         assert torch.isclose(model.loss_prepared(x, m, x, w), masked_recon_loss(model(x, m), x, w))
+
+
+@pytest.mark.parametrize("name", ["lstm_ae", "scca_ad"])
+def test_mixture_trains_with_flag_independent_masks_and_weights(prep, name):
+    pr, y = prep; cfg = dict(epochs=2, window=50, stride=25)
+    m1, a = _train(name, pr, "mixture", "actual", cfg=cfg); _, b = _train(name, pr, "mixture", "allobs", cfg=cfg)
+    assert a["init_hash"] == b["init_hash"] and a["mask_hashes"] == b["mask_hashes"] and a["loss"] != b["loss"]
+    assert len(set(a["mask_hashes"])) == 2 and all(np.isfinite(a["loss"]))
+    assert _train(name, pr, "mixture", "actual", seed=1, cfg=cfg)[1]["mask_hashes"] != a["mask_hashes"]
+    rows = P.evaluate_model(make_err_fn(m1), pr, "mixture", "actual", name, "machine-x", 0, y=y, L=50, val_stride=10, batch=64)
+    assert len(rows) == 112 and all(r["finite"] for r in rows) and {r["relation"] for r in rows} == {"mixture"}

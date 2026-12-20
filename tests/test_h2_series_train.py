@@ -106,17 +106,15 @@ def test_extra_hiding_series_level(prep):
     assert np.array_equal(T.prepare_epoch(prep, "mcar30", gf, "m", 0, 0, hide_rate=0.2)["u"], u)   # reproducible
 
 
-def test_unknown_scheme_is_value_error_and_mixture_is_not_implemented(prep):
+def test_unknown_scheme_is_value_error_and_mixture_is_known(prep):
     gf = T.make_gap_factory(prep)
     for bad in ("actual", "allobs", "bogus", "mcar50"):
         with pytest.raises(ValueError):
             T.draw_series_mask(bad, gf, prep["Zfit"], prep["Mn_fit"], np.random.default_rng(0))
         with pytest.raises(ValueError):
             T.check_scheme(bad)
-    with pytest.raises(NotImplementedError):
+    T.check_scheme("mixture")                                         # implemented via prepare_epoch_mixture
+    with pytest.raises(ValueError):                                   # but it has no single series mask
         T.draw_series_mask("mixture", gf, prep["Zfit"], prep["Mn_fit"], np.random.default_rng(0))
-    with pytest.raises(NotImplementedError):
-        T.check_scheme("mixture")
-    assert not issubclass(NotImplementedError, ValueError)            # the two cases are distinguishable
     for ok in T.SERIES_SCHEMES:
         T.check_scheme(ok)
