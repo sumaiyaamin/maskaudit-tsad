@@ -119,28 +119,56 @@ def test_primary_table_reports_pseudomedian_and_requires_its_sign():
     T2 = A.primary_tests(C2); assert T2.loc["matched", "mean"] > 0 > T2.loc["matched", "pseudomedian"] and not T2.loc["matched", "supported"]
 
 
-def _exact_signed_rank_p(d):
-    """Reference: exact two-sided sign-flip permutation p of the signed-rank statistic, average ranks for ties, zeros discarded."""
+def _brute_p(d):
+    """Independent reference written separately from the implementation: python loops over all sign assignments."""
     import itertools
     from scipy.stats import rankdata
-    d = np.asarray(d, float); d = d[d != 0]; r = rankdata(np.abs(d)); mean = r.sum() / 2; obs = abs(r[d > 0].sum() - mean)
-    vals = np.array([sum(rr for rr, s in zip(r, sg) if s) for sg in itertools.product([0, 1], repeat=len(d))])
-    return float(np.mean(np.abs(vals - mean) >= obs - 1e-9))
+    d = np.asarray(d, float); d = d[d != 0]
+    if len(d) == 0:
+        return 1.0
+    r = rankdata(np.abs(d)); mean = r.sum() / 2; obs = abs(r[d > 0].sum() - mean)
+    vals = [sum(rr for rr, s in zip(r, sg) if s) for sg in itertools.product([0, 1], repeat=len(d))]
+    return sum(abs(v - mean) >= obs - 1e-9 for v in vals) / len(vals)
 
 
-@pytest.mark.parametrize("d", [[-.05, .02, .031, -.044, .052, .063, .017, .081, -.009, .1],          # no ties
-                               [-.05, .02, .02, -.04, .05, .06, .05, .08, -.01, .1],                   # tied absolute values
-                               [0, .02, -.03, .04, .05, -.06, .07, .08, .09, .1],                      # a zero difference (discarded)
-                               [0, .02, -.02, .04, .05, -.06, .05, .08, .09, .1]])                     # ties and a zero
-def test_wilcoxon_p_is_the_exact_signed_rank_permutation_p_with_ties_and_zeros(d):
+CASES = [[-.05, .02, .031, -.044, .052, .063, .017, .081, -.009, .1],          # no ties
+         [-.05, .02, .02, -.04, .05, .06, .05, .08, -.01, .1],                   # tied absolute values
+         [0, .02, -.03, .04, .05, -.06, .07, .08, .09, .1],                      # one zero (discarded)
+         [0, .02, -.02, .04, .05, -.06, .05, .08, .09, .1],                      # ties and a zero
+         [0, 0, 0, .02, -.02, .04, .05, -.06, .05, .08],                         # three zeros, ties
+         [.01] * 4 + [-.01] * 3 + [.02, .03, -.03]]                              # heavy ties
+
+
+@pytest.mark.parametrize("d", CASES)
+def test_signed_rank_p_is_exhaustive_and_matches_independent_reference_and_scipy(d):
     from maskaudit import stats
-    assert abs(stats.wilcoxon_vs_zero(d) - _exact_signed_rank_p(d)) < 1e-12
+    p = A.signed_rank_exact_p(d)
+    assert abs(p - _brute_p(d)) < 1e-12
+    assert abs(p - stats.wilcoxon_vs_zero(d)) < 1e-12          # SciPy 'auto' agrees here (n <= 13); the primary table does not depend on it
 
 
-def test_all_zero_differences_give_p_one_and_n10_minimum_p():
+def test_all_zero_is_explicit_and_minimum_p_by_n():
+    assert A.signed_rank_exact_p(np.zeros(10)) == 1.0 and A.signed_rank_exact_p([]) == 1.0
+    assert abs(A.signed_rank_exact_p(np.arange(1, 11) * 0.01) - 2 / 1024) < 1e-15
+    assert abs(A.signed_rank_exact_p(np.arange(1, 7) * 0.01) - 2 / 64) < 1e-15 and abs(A.signed_rank_exact_p(np.arange(1, 8) * 0.01) - 2 / 128) < 1e-15
+    with pytest.raises(ValueError, match="exhaustive"):
+        A.signed_rank_exact_p(np.arange(1, 20) * 0.01)
+
+
+def test_holm_attainability_by_number_of_nonzero_differences():
+    """n_nonzero <= 5: raw p >= 2/32 > 0.05, never. n = 6: min raw 2/64 = 0.03125, attainable only as the LARGEST of the 3 p-values (Holm factor 1) with the other two rejected;
+    as the smallest p its adjusted value is 0.09375. n >= 7: min raw 2/128, adjusted 0.046875 even as the smallest p, so attainable at any Holm rank."""
     from maskaudit import stats
-    assert stats.wilcoxon_vs_zero(np.zeros(10)) == 1.0
-    assert abs(stats.wilcoxon_vs_zero(np.arange(1, 11) * 0.01) - 2 / 1024) < 1e-15
+    assert 2 / 32 > 0.05
+    assert stats.holm([2 / 64, 0.8, 0.9])[0] == pytest.approx(0.09375) and stats.holm([2 / 128, 0.8, 0.9])[0] == pytest.approx(0.046875)
+    assert stats.holm([0.002, 0.002, 2 / 64])[2] == pytest.approx(0.03125)
+    base = A.contrasts(A.canonical_rows(build("lstm_ae", SINGLE, pr_flag), "lstm_ae")).copy()
+    quiet = [0.01, -0.02, 0.015, -0.012, 0.03, -0.025, 0.005, -0.008, 0.02, -0.018]          # large p: matched has the smallest p
+    C = base.copy(); C["shifted"] = quiet; C["matched_minus_shifted"] = quiet[::-1]
+    C["matched"] = [0.0] * 4 + [0.05, 0.06, 0.07, 0.08, 0.09, 0.10]                           # 6 non-zero, all positive
+    T = A.primary_tests(C); assert T.loc["matched", "n_nonzero"] == 6 and abs(T.loc["matched", "p_holm"] - 0.09375) < 1e-9 and not T.loc["matched", "supported"]
+    C["matched"] = [0.0] * 3 + [0.05, 0.06, 0.07, 0.08, 0.09, 0.10, 0.11]                     # 7 non-zero
+    T = A.primary_tests(C); assert abs(T.loc["matched", "p"] - 2 / 128) < 1e-15 and abs(T.loc["matched", "p_holm"] - 0.046875) < 1e-12
 
 
 def test_holm_values_and_primary_table_uses_them():
