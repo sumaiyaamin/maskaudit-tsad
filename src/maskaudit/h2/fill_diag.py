@@ -72,3 +72,39 @@ def run_length_stats(M, contexts=(100, 200, 500, 1000), row_frac=0.5):
     out["row_outage_max"] = int(rr.max()) if len(rr) else 0
     out["row_outage_frac_rows"] = float(rows.mean())
     return out
+
+
+def mnar_mechanism_stats(Z, rate, beta=2.0, hi=0.99):
+    """Is a long MNAR/MAR outage an intended consequence of the mechanism or a construction artefact?
+    Uses the SAME code path as the masks: intercepts via gaps.generators.fit_mnar on the series being masked (split calibration).
+    Per channel: mean missing probability (should equal `rate`), share of entries whose missing probability is
+    near-deterministic (>hi or <1-hi), the longest stretch with p > hi (these produce the longest outages), the number of distinct
+    values and the share of time at the modal value (level-like channels)."""
+    from ..gaps import generators as g
+    from scipy.special import expit
+    params = g.fit_mnar(Z, rate, beta)
+    p = expit(params["alphas"][None, :] + beta * Z)
+    T, D = Z.shape
+    det_hi, det_lo = p > hi, p < 1 - hi
+    longest = []
+    for j in range(D):
+        v = np.r_[0, det_hi[:, j].astype(np.int8), 0]; d = np.diff(v)
+        s, e = np.where(d == 1)[0], np.where(d == -1)[0]
+        longest.append(int((e - s).max()) if len(s) else 0)
+    uniq = np.array([len(np.unique(np.round(Z[:, j], 6))) for j in range(D)])
+    modal = np.array([np.max(np.unique(np.round(Z[:, j], 6), return_counts=True)[1]) / T for j in range(D)])
+    exp_missing = p.mean(axis=0)
+    return {"p_mean_min": float(exp_missing.min()), "p_mean_max": float(exp_missing.max()),
+            "frac_entries_near_deterministic": float((det_hi | det_lo).mean()),
+            "frac_entries_p_gt_hi": float(det_hi.mean()),
+            "n_channels_with_p_gt_hi_stretch_gt_500": int((np.array(longest) > 500).sum()),
+            "longest_p_gt_hi_stretch": int(max(longest)),
+            "n_channels_expected_missing_gt_0.95": int((exp_missing > 0.95).sum()),
+            "n_channels_levellike_unique_lt_20": int((uniq < 20).sum()),
+            "median_modal_share": float(np.median(modal))}
+
+
+def channel_missing_fractions(M):
+    f = 1.0 - M.mean(axis=0)
+    return {"max_channel_missing_frac": float(f.max()), "n_channels_missing_ge_0.95": int((f >= 0.95).sum()),
+            "n_channels_fully_missing": int((f >= 1.0).sum()), "n_channels": int(len(f))}
