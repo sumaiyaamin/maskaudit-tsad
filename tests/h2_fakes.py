@@ -46,3 +46,23 @@ def write_fake_job(root, job, mode="eval", info_kw=None, rows_kw=None):
 def write_fake_batch(root, machine="machine-1-4"):
     for j in J.job_order([machine]):
         write_fake_job(root, j)
+
+
+def untagged_checkout(tmp_path, tag=None, dirty=False):
+    """A throw-away git checkout (scripts/, src/, PROTOCOL_H2.md; NO data, NO results) that is NOT the real repository.
+    Evaluation entry points run from here see REPO = this copy, so the gate is exercised in an isolated untagged (or tagged+dirty) state and,
+    even if the gate were broken, there is no data to evaluate and nothing is written into the real repository. Returns (path, env)."""
+    import os, shutil, subprocess
+    from pathlib import Path
+    real = Path(__file__).resolve().parents[1]
+    co = Path(tmp_path) / "checkout"; co.mkdir()
+    shutil.copytree(real / "scripts", co / "scripts"); shutil.copytree(real / "src", co / "src", ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
+    shutil.copy(real / "PROTOCOL_H2.md", co / "PROTOCOL_H2.md")
+    def git(*a): subprocess.run(["git", *a], cwd=co, capture_output=True, text=True, check=True)
+    git("init", "-q"); git("config", "user.email", "t@t"); git("config", "user.name", "t"); git("add", "."); git("commit", "-qm", "copy")
+    if tag:
+        git("tag", tag)
+    if dirty:
+        (co / "scripts" / "extra.py").write_text("# uncommitted\n")
+    assert not (co / "data").exists() and not (co / "results").exists()
+    return co, {**os.environ, "PYTHONPATH": str(co / "src")}

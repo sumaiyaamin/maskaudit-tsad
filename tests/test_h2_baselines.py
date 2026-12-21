@@ -4,6 +4,7 @@ from maskaudit import fill, scoring
 from maskaudit.h2 import baselines as BL, pipeline as P
 from maskaudit.h2.windows import window_scores
 from test_h2_pipeline import synth
+from h2_fakes import untagged_checkout
 
 
 def _prep():
@@ -38,9 +39,25 @@ def test_baselines_run_through_the_h2_grid_with_identical_masks():
     assert a == {key(r): (r["synthetic_missing"], r["missing"], r["n_scored"]) for r in out["iforest"]}      # same test masks and timestamps
 
 
-def test_rescoring_eval_refused_without_tag_and_machine_guard(tmp_path):
-    env = {**os.environ, "PYTHONPATH": "src"}
-    r = subprocess.run([sys.executable, "scripts/rescore_baselines.py", "--eval", "--out-root", str(tmp_path)], capture_output=True, text=True, env=env)
-    assert r.returncode == 2 and "REFUSED" in r.stderr and not any(tmp_path.iterdir())
-    r = subprocess.run([sys.executable, "scripts/rescore_baselines.py", "--eval", "--machines", "machine-1-1", "--out-root", str(tmp_path)], capture_output=True, text=True, env=env)
+def _run(co, env, script, *args):
+    return subprocess.run([sys.executable, str(co / "scripts" / script), *args], capture_output=True, text=True, env=env, cwd=co)
+
+
+def test_rescoring_eval_refused_in_isolated_untagged_checkout(tmp_path):
+    """Isolation: the script runs from a throw-away UNTAGGED copy (no data), so this test can never start a real evaluation, whatever the real checkout's tag state."""
+    co, env = untagged_checkout(tmp_path); out = tmp_path / "out"; out.mkdir()
+    r = _run(co, env, "rescore_baselines.py", "--eval", "--out-root", str(out))
+    assert r.returncode == 2 and "REFUSED" in r.stderr and "protocol-h2-v1" in r.stderr and not any(out.iterdir())
+    assert not (co / "results").exists() and not (co / "data").exists()
+
+
+def test_rescoring_eval_refused_when_tagged_but_dirty(tmp_path):
+    co, env = untagged_checkout(tmp_path, tag="protocol-h2-v1", dirty=True); out = tmp_path / "out"; out.mkdir()
+    r = _run(co, env, "rescore_baselines.py", "--eval", "--out-root", str(out))
+    assert r.returncode == 2 and "REFUSED" in r.stderr and "dirty" in r.stderr and not any(out.iterdir())
+
+
+def test_rescoring_machine_guard_in_isolated_checkout(tmp_path):
+    co, env = untagged_checkout(tmp_path)
+    r = _run(co, env, "rescore_baselines.py", "--eval", "--machines", "machine-1-1", "--out-root", str(tmp_path / "o"))
     assert r.returncode == 2 and "fixed 10-machine" in r.stderr

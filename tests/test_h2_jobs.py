@@ -1,7 +1,7 @@
 import json, os, subprocess, sys
 import pytest
 from maskaudit.h2 import jobs as J
-from h2_fakes import write_fake_job, fake_info, fake_rows
+from h2_fakes import write_fake_job, fake_info, fake_rows, untagged_checkout
 
 JOB = J.Job("machine-1-4", "lstm_ae", "mixture", "actual", 0)
 ENV = {**os.environ, "PYTHONPATH": "src"}
@@ -87,14 +87,27 @@ def test_runner_list_pending_needs_no_torch_and_does_not_write(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["lstm_ae"]
 
 
-def test_runner_eval_refused_without_protocol_tag(tmp_path):
-    """The repository has no protocol-h2-v1 tag yet, so an evaluation run must stop before data or torch is touched."""
-    tags = subprocess.run(["git", "tag", "--points-at", "HEAD"], capture_output=True, text=True).stdout.split()
-    if J.PROTOCOL_TAG in tags:
-        pytest.skip("HEAD is tagged")
-    r = subprocess.run([sys.executable, "scripts/run_h2.py", "--eval", "--machines", "machine-1-4", "--out-root", str(tmp_path)], capture_output=True, text=True, env=ENV)
-    assert r.returncode == 2 and "REFUSED" in r.stderr and J.PROTOCOL_TAG in r.stderr
-    assert not any(tmp_path.iterdir())
+def _runner(co, env, *args):
+    return subprocess.run([sys.executable, str(co / "scripts" / "run_h2.py"), *args], capture_output=True, text=True, env=env, cwd=co)
+
+
+def test_runner_eval_refused_in_isolated_untagged_checkout(tmp_path):
+    """Runs from a throw-away UNTAGGED copy (no data), independent of whether the real checkout is tagged: refusal happens before data or torch is touched."""
+    co, env = untagged_checkout(tmp_path); out = tmp_path / "out"; out.mkdir()
+    r = _runner(co, env, "--eval", "--machines", "machine-1-4", "--out-root", str(out))
+    assert r.returncode == 2 and "REFUSED" in r.stderr and J.PROTOCOL_TAG in r.stderr and not any(out.iterdir())
+
+
+def test_runner_eval_refused_when_tagged_but_dirty(tmp_path):
+    co, env = untagged_checkout(tmp_path, tag=J.PROTOCOL_TAG, dirty=True); out = tmp_path / "out"; out.mkdir()
+    r = _runner(co, env, "--eval", "--machines", "machine-1-4", "--out-root", str(out))
+    assert r.returncode == 2 and "REFUSED" in r.stderr and "dirty" in r.stderr and not any(out.iterdir())
+
+
+def test_gate_allows_a_tagged_clean_checkout_without_running_anything(tmp_path):
+    """Tagged production state: the gate function says go. It is called directly; no evaluation entry point is executed."""
+    co, _ = untagged_checkout(tmp_path, tag=J.PROTOCOL_TAG)
+    assert J.eval_gate(co) is None
 
 
 @pytest.mark.parametrize("args,msg", [(["--eval"], "exactly one machine"), (["--eval", "--machines", "machine-1-4", "machine-1-5"], "exactly one machine"),
